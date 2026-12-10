@@ -1,2 +1,16 @@
 [server]
 enableStaticServing = true
+
+[client]
+toolbarMode = "minimal"
+
+# Keep in step with ui.COLOR
+[theme]
+base = "light"
+primaryColor = "#2A45D8"
+backgroundColor = "#F4F6FB"
+secondaryBackgroundColor = "#F7F9FC"
+textColor = "#0C1F4A"
+borderColor = "#CBD5E1"
+baseRadius = "10px"
+font = "sans-serif"

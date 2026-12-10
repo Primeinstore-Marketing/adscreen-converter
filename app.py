@@ -106,6 +106,7 @@ st.set_page_config(
     page_title="AdScreen Converter",
     page_icon="🎬",
     layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
 # ── Per-session isolated directories (prevents multi-user file conflicts) ──────
@@ -415,202 +416,61 @@ def zip_outputs(files: list[Path], output_dir: Path, root: Optional[Path] = None
 
 
 # ──────────────────────────────────────────────
-# UI  ─  WELCOME SCREEN  (must come first so st.stop() blocks everything below)
+# UI  ─  SHARED
 # ──────────────────────────────────────────────
 
-if "welcomed" not in st.session_state:
-    st.session_state.welcomed = False
-
-if not st.session_state.welcomed:
-    import base64 as _b64
-    _logo_path = BASE_DIR / "img" / "logo_white.png"
-    _logo_tag = ""
-    if _logo_path.exists():
-        _b = _b64.b64encode(_logo_path.read_bytes()).decode()
-        _logo_tag = (f"<img src='data:image/png;base64,{_b}' alt='Primedia Malls' "
-                     "style='max-width:180px;width:100%;display:block;margin:0 auto 28px' />")
-
-    st.markdown(f"""
-<style>
-[data-testid="stSidebar"] {{ display: none; }}
-[data-testid="stMainBlockContainer"] {{ max-width: 720px; padding-top: 8vh; }}
-.w-eyebrow {{
-    color: var(--c-text-muted); font-size: .76rem; font-weight: 600;
-    letter-spacing: .14em; text-transform: uppercase; text-align: center;
-}}
-.w-title {{
-    color: var(--c-text); font-size: 2.1rem; font-weight: 700;
-    letter-spacing: -.025em; text-align: center; margin: var(--s-3) 0 var(--s-2);
-}}
-.w-sub {{
-    color: var(--c-text-secondary); font-size: .96rem; text-align: center;
-    max-width: 46ch; margin: 0 auto var(--s-6);
-}}
-.w-feats {{
-    display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--s-3);
-    margin-top: var(--s-6);
-}}
-.w-feat {{
-    background: var(--c-surface); border: 1px solid var(--c-border);
-    border-radius: var(--r-card); padding: var(--s-4);
-}}
-.w-feat-lbl  {{ color: var(--c-text); font-weight: 600; font-size: .9rem; }}
-.w-feat-desc {{ color: var(--c-text-muted); font-size: .82rem; margin-top: 2px; }}
-@media (max-width: 640px) {{
-    .w-feats {{ grid-template-columns: 1fr; }}
-    .w-title {{ font-size: 1.6rem; }}
-}}
-</style>
-
-{_logo_tag}
-<div class="w-eyebrow">Primedia Out of Home</div>
-<div class="w-title">AdScreen Converter</div>
-<div class="w-sub">Export one master file to every mall screen format — correctly
-sized, cropped and compressed.</div>
-""", unsafe_allow_html=True)
-
-    _wa, _wb, _wc = st.columns([1, 1.4, 1])
-    with _wb:
-        if st.button("Get started", type="primary", use_container_width=True,
-                     key="welcome_start"):
-            st.session_state.welcomed = True
-            st.rerun()
-
-    st.markdown("""
-<div class="w-feats">
-  <div class="w-feat"><div class="w-feat-lbl">Multi-format export</div>
-    <div class="w-feat-desc">Every selected screen size in one run</div></div>
-  <div class="w-feat"><div class="w-feat-lbl">Smart crop</div>
-    <div class="w-feat-desc">Keeps the busiest part of the frame in shot</div></div>
-  <div class="w-feat"><div class="w-feat-lbl">Compression</div>
-    <div class="w-feat-desc">Hit a target file size without visible loss</div></div>
-  <div class="w-feat"><div class="w-feat-lbl">Custom sizes</div>
-    <div class="w-feat-desc">Any resolution or aspect ratio</div></div>
-</div>
-""", unsafe_allow_html=True)
-
-    st.stop()
+@st.cache_data(ttl=300)
+def _detection_tier() -> str:
+    # Smart crop's capability depends on what is actually installed; report the
+    # tier that will really be used rather than promising YOLO unconditionally.
+    try:
+        import ultralytics  # noqa: F401
+        return "object detection (YOLOv8)"
+    except Exception:
+        return "edge & saliency detection (OpenCV)"
 
 
-# ──────────────────────────────────────────────
-# UI  ─  SIDEBAR
-# ──────────────────────────────────────────────
+def _bind(key: str) -> dict:
+    """Widget kwargs that keep a setting under `key` across tab switches.
 
-with st.sidebar:
-    _sidebar_logo = BASE_DIR / "img" / "logo_white.png"
-    if _sidebar_logo.exists():
-        st.image(str(_sidebar_logo), use_container_width=True)
-
-    # Smart Crop's capability depends on what is actually installed. The UI used
-    # to promise "YOLOv8 + EasyOCR" unconditionally; neither is in
-    # requirements.txt, so it silently ran OpenCV saliency instead. Report the
-    # tier that will really be used.
-    @st.cache_data(ttl=300)
-    def _detection_tier() -> str:
-        try:
-            import ultralytics  # noqa: F401
-            return "object detection (YOLOv8)"
-        except Exception:
-            return "edge & saliency detection (OpenCV)"
-
-    use_smart_crop = st.toggle(
-        "Smart crop",
-        value=True,
-        help=f"Finds the busiest part of the frame using {_detection_tier()} and "
-             "shifts the crop so it stays in shot. Applies to Crop to Fit only.",
-    )
-    resize_mode = st.radio(
-        "Resize mode",
-        options=["Crop to Fit", "Stretch to Fit"],
-        index=0,
-        help=(
-            "**Crop to Fit** — scales up then crops the edges. No distortion, but some content may be cut.\n\n"
-            "**Stretch to Fit** — scales directly to the exact target size. Nothing is cut, "
-            "but the video may appear squashed or stretched if the aspect ratio differs."
-        ),
-    )
-    resize_mode_key = "crop" if resize_mode == "Crop to Fit" else "stretch"
-
-    # DOOH playout slots are fixed lengths, so every export is capped here.
-    # 10s and 15s are the standard slots; Custom covers non-standard bookings.
-    _slot_choice = st.radio(
-        "Output duration",
-        options=[10, 15, "custom"],
-        format_func=lambda s_: "Custom" if s_ == "custom" else f"{s_} seconds",
-        index=0,
-        horizontal=True,
-        help="Stills are rendered to exactly this length. Videos longer than "
-             "this are trimmed to fit; shorter videos are left as they are.",
-    )
-    if _slot_choice == "custom":
-        slot_duration = int(st.number_input(
-            "Custom duration (seconds)",
-            min_value=1, max_value=300, value=20, step=1,
-            key="custom_slot_duration",
-        ))
-    else:
-        slot_duration = _slot_choice
-
-    # Encoder settings are set-once expert controls — progressive disclosure
-    # rather than permanent real estate.
-    with st.expander("Encoding options"):
-        crf    = st.slider("Quality (CRF — lower is better)", 12, 28, 18,
-                           help="18 is visually lossless for H.264.")
-        preset = st.selectbox("Encoding preset",
-                              ["ultrafast", "fast", "medium", "slow", "veryslow"], index=3,
-                              help="Slower presets give smaller files at the same quality.")
-
-    with st.expander("Diagnostics"):
-        if ffmpeg_available():
-            st.caption(f"FFmpeg ready — `{_FFMPEG_BIN}`")
-        else:
-            st.error(f"FFmpeg not found (tried `{_FFMPEG_BIN}`). Exports will fail.")
-        st.caption(f"Smart crop tier: {_detection_tier()}")
-        if st.button("Show recent log", use_container_width=True):
-            try:
-                st.text_area("Recent log output", _log_path.read_text()[-3000:],
-                             height=200, label_visibility="collapsed")
-            except FileNotFoundError:
-                st.caption("No log file yet.")
+    Streamlit drops a widget's own session_state entry on any run where the
+    widget isn't drawn — switching to Compress and back used to reset every
+    setting. The value therefore lives under `key`; the widget gets a shadow
+    key that is re-seeded from it on each draw.
+    """
+    wkey = f"_w_{key}"
+    st.session_state[wkey] = st.session_state[key]
+    return {"key": wkey,
+            "on_change": lambda: st.session_state.__setitem__(key, st.session_state[wkey])}
 
 
-# ──────────────────────────────────────────────
-# UI  ─  WELCOME SCREEN
-# ──────────────────────────────────────────────
-
-# ──────────────────────────────────────────────
-# UI  ─  MAIN
-# ──────────────────────────────────────────────
-
-ui.page_header("AdScreen Converter",
-               "Multi-format video export for digital out-of-home advertising")
-
-# ── Page navigation buttons ────────────────────────────────────────────────────
-if "active_tab" not in st.session_state:
-    st.session_state.active_tab = "convert"
+def _go(tab: str) -> None:
+    st.session_state.active_tab = tab
+    st.rerun()
 
 
-nav_col1, nav_col2, nav_spacer = st.columns([2, 2, 5])
-with nav_col1:
-    if st.button(
-        "🖥️  Convert to Templates",
-        type="primary" if st.session_state.active_tab == "convert" else "secondary",
-        use_container_width=True,
-        key="nav_convert",
-    ):
-        st.session_state.active_tab = "convert"
-        st.rerun()
-with nav_col2:
-    if st.button(
-        "📦  Compress File",
-        type="primary" if st.session_state.active_tab == "compress" else "secondary",
-        use_container_width=True,
-        key="nav_compress",
-    ):
-        st.session_state.active_tab = "compress"
-        st.rerun()
+def _start_over() -> None:
+    for _k in ["selected_keys", "custom_formats", "ae_template",
+               "compress_queued_files", "comp_results", "export_results",
+               "source_sig", "source_path", "source_name", "importance_boxes"]:
+        st.session_state.pop(_k, None)
+    st.session_state.upload_key += 1
+    st.session_state.compress_key += 1
+    _go("convert")
 
-st.markdown("---")
+
+_TABS = {"convert": "Convert to screens", "compress": "Compress files"}
+
+# ── Header: brand on the left, the two jobs on the right ──────────────────────
+# A horizontal container (not columns) so it wraps cleanly on a phone.
+with st.container(horizontal=True, horizontal_alignment="distribute",
+                  vertical_alignment="center", key="app_header"):
+    ui.app_header(BASE_DIR / "img" / "logo_header.png", "AdScreen Converter",
+                  "One master file → every mall screen format")
+    ui.segmented("Task", list(_TABS), key="active_tab", default="convert",
+                 format_func=_TABS.get, label_visibility="collapsed")
+
+st.write("")
 
 # ══════════════════════════════════════════════
 # PAGE 2 — COMPRESS
@@ -727,57 +587,78 @@ def compress_one(src: Path, dst: Path, level: str) -> tuple[Path, bool]:
     return out, False
 
 
-if st.session_state.active_tab == "compress":
-    st.subheader("Reduce File Size")
-    st.caption("Re-encodes images and videos to smaller files. Resolution is never "
-               "changed and nothing is cropped. Folders keep their structure in the ZIP.")
+_LEVEL_HINT = {
+    "Light":   "Best quality — a modest saving.",
+    "Medium":  "Recommended — smaller files, no visible difference on screen.",
+    "High":    "Much smaller — fine detail may soften slightly.",
+    "Maximum": "Smallest files — use only when a size limit forces it.",
+}
 
-    # Check if output files were passed over from the convert tab
+
+if st.session_state.active_tab == "compress":
+    # Converted files handed over from the Convert tab
     _queued = st.session_state.get("compress_queued_files", [])
     _queued = [p for p in _queued if Path(p).exists()]  # drop any stale paths
 
-    if _queued:
-        st.info(f"📂 {len(_queued)} converted file(s) ready to compress — or upload different files below.")
-        if st.button("✕ Clear queued files", type="secondary", key="clear_queued"):
-            st.session_state.compress_queued_files = []
-            st.rerun()
+    # ════════════════════════════════════
+    # STEP 1 — Add files
+    # ════════════════════════════════════
+    with ui.card("comp_files"):
+        _c_hdr = st.empty()
 
-    _src_mode = st.radio(
-        "Upload",
-        ["Files", "Folder"],
-        horizontal=True,
-        key="comp_src_mode",
-        help="**Files** — pick any number of files, or ZIP archives of folders.\n\n"
-             "**Folder** — pick one folder; every image and video inside it "
-             "(including subfolders) is compressed.",
-    )
-    if _src_mode == "Folder":
-        comp_uploaded = st.file_uploader(
-            "📁 Choose a folder (JPG, PNG, WEBP, GIF, MP4, MOV)",
-            type=sorted(e.lstrip(".") for e in _MEDIA_EXT),
-            key=f"compress_dir_{st.session_state.compress_key}",
-            accept_multiple_files="directory",
-        )
-    else:
-        comp_uploaded = st.file_uploader(
-            "📤 Upload files to compress (JPG, PNG, WEBP, GIF, MP4, MOV, or ZIP)",
-            type=sorted(e.lstrip(".") for e in _MEDIA_EXT) + ["zip"],
-            key=f"compress_upload_{st.session_state.compress_key}",
-            accept_multiple_files=True,
-        )
-    comp_uploaded = comp_uploaded or []
+        if _queued:
+            _qa, _qb = st.columns([4, 1], vertical_alignment="center")
+            with _qa:
+                st.info(f"{len(_queued)} converted file(s) from your last export are "
+                        "ready to compress. You can add more below.")
+            with _qb:
+                if st.button("Remove", type="secondary", key="clear_queued",
+                             use_container_width=True):
+                    st.session_state.compress_queued_files = []
+                    st.rerun()
 
-    if comp_uploaded or _queued:
+        _src_mode = ui.segmented(
+            "Upload", ["Files", "Folder"], key="comp_src_mode", default="Files",
+            format_func={"Files": "Files or ZIPs", "Folder": "A whole folder"}.get,
+            label_visibility="collapsed",
+        )
+        if _src_mode == "Folder":
+            comp_uploaded = st.file_uploader(
+                "Choose a folder — every image and video inside it (including "
+                "subfolders) is compressed and the folder structure is kept.",
+                type=sorted(e.lstrip(".") for e in _MEDIA_EXT),
+                key=f"compress_dir_{st.session_state.compress_key}",
+                accept_multiple_files="directory",
+            )
+        else:
+            comp_uploaded = st.file_uploader(
+                "Drop images, videos or ZIP archives — JPG, PNG, WEBP, GIF, MP4, MOV.",
+                type=sorted(e.lstrip(".") for e in _MEDIA_EXT) + ["zip"],
+                key=f"compress_upload_{st.session_state.compress_key}",
+                accept_multiple_files=True,
+            )
+        comp_uploaded = comp_uploaded or []
+
+        with _c_hdr.container():
+            ui.step_header(1, "Add files",
+                           "Resolution never changes and nothing is cropped.",
+                           done=bool(comp_uploaded or _queued))
+
+    # ════════════════════════════════════
+    # STEP 2 — Compress
+    # ════════════════════════════════════
+    with ui.card("comp_run"):
+        ui.step_header(2, "Choose how small")
+        st.session_state.setdefault("comp_level", "Medium")
         comp_level = st.select_slider(
             "Compression level",
             options=list(COMPRESS_LEVELS),
-            value="Medium",
-            key="comp_level_slider",
-            help="Light = best quality / larger file.  Maximum = smallest file. "
-                 "Resolution stays the same at every level.",
+            label_visibility="collapsed",
+            **_bind("comp_level"),
         )
+        st.caption(_LEVEL_HINT[comp_level])
 
-        # Show file list using metadata only — no f.read() here, runs on every render
+        # File list from metadata only — no f.read() here, runs on every render
         total_orig_mb = 0.0
         file_meta = []   # (display_name, size_mb, is_queued, source)
         for f in comp_uploaded:
@@ -790,12 +671,21 @@ if st.session_state.active_tab == "compress":
             total_orig_mb += mb
             file_meta.append((p.name, mb, True, p))
 
-        st.markdown(f"**{len(file_meta)} item(s) — total {total_orig_mb:.1f} MB**")
-        with st.expander("Show files", expanded=len(file_meta) <= 8):
-            for name, mb, _, _ in file_meta:
-                st.caption(f"• {name}  —  {mb:.1f} MB")
+        if file_meta:
+            with st.expander(f"{len(file_meta)} item(s) · {total_orig_mb:.1f} MB in total"):
+                for name, mb, _, _ in file_meta:
+                    st.caption(f"{name}  —  {mb:.1f} MB")
 
-        if st.button("🗜️ Compress All", type="primary", key="compress_btn"):
+        with ui.cta("compress"):
+            _comp_clicked = st.button(
+                f"Compress {len(file_meta)} item(s)" if file_meta else "Compress",
+                type="primary", key="compress_btn", use_container_width=True,
+                disabled=not file_meta,
+            )
+        if not file_meta:
+            st.caption("Add at least one file in step 1.")
+
+        if _comp_clicked:
             st.session_state.pop("comp_results", None)
 
             # Fresh work area per run: earlier runs' files never leak into this ZIP.
@@ -902,101 +792,197 @@ if st.session_state.active_tab == "compress":
     # ── Results — driven by session state, survives all reruns ───────────────
     _res = st.session_state.get("comp_results")
     if _res:
-        _outputs = _res["outputs"]
-        _t_orig  = _res["total_orig_mb"]
-        _t_new   = _res["total_new_mb"]
-        _pct     = ((_t_orig - _t_new) / _t_orig * 100) if _t_orig else 0
+        with ui.card("comp_results"):
+            _outputs = _res["outputs"]
+            _t_orig  = _res["total_orig_mb"]
+            _t_new   = _res["total_new_mb"]
+            _pct     = ((_t_orig - _t_new) / _t_orig * 100) if _t_orig else 0
 
-        if _outputs:
-            st.success(f"✅ {len(_outputs)} file(s) compressed — {_t_orig:.1f} MB → "
-                       f"{_t_new:.1f} MB ({_pct:.0f}% smaller)")
-        _kept = sum(1 for r in _outputs if r[4])
-        if _kept:
-            st.caption(f"{_kept} file(s) were already smaller than a re-encode would be "
-                       "and are included unchanged.")
-        if _res.get("failures"):
-            with st.expander(f"⚠️ {len(_res['failures'])} file(s) failed"):
-                for _f in _res["failures"]:
-                    st.error(_f)
+            if _outputs:
+                ui.done_banner(f"{len(_outputs)} file(s) compressed — {_pct:.0f}% smaller",
+                               f"{_t_orig:.1f} MB → {_t_new:.1f} MB")
+            _kept = sum(1 for r in _outputs if r[4])
+            if _kept:
+                st.caption(f"{_kept} file(s) were already as small as a re-encode would "
+                           "make them, so they are included unchanged.")
+            if _res.get("failures"):
+                with st.expander(f"{len(_res['failures'])} file(s) failed — see why"):
+                    for _f in _res["failures"]:
+                        st.error(_f)
 
-        st.markdown("#### 📥 Download")
-        st.dataframe(
-            [{"File": rel, "Original (MB)": round(o, 2), "Compressed (MB)": round(n, 2),
-              "Saved": "unchanged" if kept else f"−{((o - n) / o * 100) if o else 0:.0f}%"}
-             for _, rel, o, n, kept in _outputs],
-            hide_index=True, use_container_width=True,
-            height=min(38 + 35 * len(_outputs), 400),
-        )
-
-        _valid = [r for r in _outputs if Path(r[0]).exists()]
-        if _outputs and not _valid:
-            st.warning("Output files no longer available. Please compress again.")
-        elif _valid:
-            # ZIP first — for a folder batch it is the only sensible download.
-            _zip_path = _res.get("zip_path")
-            if _zip_path and Path(_zip_path).exists():
-                st.download_button(
-                    label=f"📦 Download All as ZIP ({Path(_zip_path).stat().st_size / 1_000_000:.1f} MB)",
-                    data=open(_zip_path, "rb"),
-                    file_name=Path(_zip_path).name,
-                    mime="application/zip",
-                    key="comp_dl_zip",
-                    type="primary",
-                    use_container_width=True,
-                )
-            # Individual buttons only for small batches; a folder of hundreds
-            # of files would bury the page in buttons.
-            if len(_valid) <= 6:
+            _valid = [r for r in _outputs if Path(r[0]).exists()]
+            if _outputs and not _valid:
+                st.warning("These files are no longer available. Please compress again.")
+            elif _valid:
                 _mimes = {".gif": "image/gif", ".png": "image/png", ".webp": "image/webp",
                           ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".mov": "video/quicktime"}
-                _dl_cols = st.columns(min(len(_valid), 3))
-                for _vi, (_vp, _rel, _vo, _vn, _vk) in enumerate(_valid):
-                    _vp = Path(_vp)
-                    with _dl_cols[_vi % 3]:
+                # ZIP first — for a folder batch it is the only sensible download.
+                _zip_path = _res.get("zip_path")
+                with ui.cta("comp_dl"):
+                    if _zip_path and Path(_zip_path).exists():
                         st.download_button(
-                            label=f"⬇ {_vp.name}  ({_vn:.1f} MB)",
-                            data=open(_vp, "rb"),
-                            file_name=_vp.name,
+                            label=f"Download all as ZIP · "
+                                  f"{Path(_zip_path).stat().st_size / 1_000_000:.1f} MB",
+                            data=open(_zip_path, "rb"),
+                            file_name=Path(_zip_path).name,
+                            mime="application/zip",
+                            key="comp_dl_zip", type="primary",
+                            icon=":material/download:",
+                            use_container_width=True,
+                        )
+                    elif len(_valid) == 1:
+                        _vp = Path(_valid[0][0])
+                        st.download_button(
+                            label=f"Download {_vp.name} · {_valid[0][3]:.1f} MB",
+                            data=open(_vp, "rb"), file_name=_vp.name,
                             mime=_mimes.get(_vp.suffix.lower(), "video/mp4"),
-                            key=f"comp_dl_{_vi}",
-                            type="secondary" if len(_valid) > 1 else "primary",
+                            key="comp_dl_0", type="primary",
+                            icon=":material/download:",
                             use_container_width=True,
                         )
 
-        st.markdown("---")
-        st.markdown("#### What would you like to do next?")
-        _ca, _cb, _cc = st.columns(3)
-        with _ca:
-            if st.button("🗜️ Compress More Files", type="secondary",
-                         use_container_width=True, key="comp_next_more"):
-                st.session_state.compress_key += 1
-                st.session_state.pop("comp_results", None)
-                st.session_state.compress_queued_files = []
-                st.rerun()
-        with _cb:
-            if st.button("🖥️ Convert Files", type="secondary",
-                         use_container_width=True, key="comp_next_convert"):
-                st.session_state.active_tab = "convert"
-                st.rerun()
-        with _cc:
-            if st.button("🗑️ Start Fresh", type="secondary",
-                         use_container_width=True, key="comp_next_fresh"):
-                for _k in ["selected_keys", "custom_formats", "ae_template",
-                            "compress_queued_files", "comp_results", "export_results",
-                            "source_sig", "source_path", "importance_boxes"]:
-                    st.session_state.pop(_k, None)
-                st.session_state.upload_key += 1
-                st.session_state.compress_key += 1
-                st.session_state.active_tab = "convert"
-                st.rerun()
+                with st.expander("File-by-file details", expanded=len(_valid) <= 6):
+                    st.dataframe(
+                        [{"File": rel, "Before (MB)": round(o, 2), "After (MB)": round(n, 2),
+                          "Saved": "unchanged" if kept else f"−{((o - n) / o * 100) if o else 0:.0f}%"}
+                         for _, rel, o, n, kept in _outputs],
+                        hide_index=True, use_container_width=True,
+                        height=min(38 + 35 * len(_outputs), 400),
+                    )
+                    # Single-file buttons only for small batches; a folder of
+                    # hundreds would bury the page in buttons.
+                    if 1 < len(_valid) <= 6:
+                        _dl_cols = st.columns(3)
+                        for _vi, (_vp, _rel, _vo, _vn, _vk) in enumerate(_valid):
+                            _vp = Path(_vp)
+                            with _dl_cols[_vi % 3]:
+                                st.download_button(
+                                    label=f"{_vp.name} · {_vn:.1f} MB",
+                                    data=open(_vp, "rb"),
+                                    file_name=_vp.name,
+                                    mime=_mimes.get(_vp.suffix.lower(), "video/mp4"),
+                                    key=f"comp_dl_{_vi}",
+                                    use_container_width=True,
+                                )
 
-    elif not (comp_uploaded or _queued):
-        st.info("Upload images or videos — individually, as a folder, or as a ZIP — to get started.")
+            st.caption("What next?")
+            _ca, _cb, _cc = st.columns(3)
+            with _ca:
+                if st.button("Compress more files", icon=":material/add:",
+                             use_container_width=True, key="comp_next_more"):
+                    st.session_state.compress_key += 1
+                    st.session_state.pop("comp_results", None)
+                    st.session_state.compress_queued_files = []
+                    st.rerun()
+            with _cb:
+                if st.button("Convert an ad", icon=":material/devices:",
+                             use_container_width=True, key="comp_next_convert"):
+                    _go("convert")
+            with _cc:
+                if st.button("Start over", icon=":material/restart_alt:",
+                             use_container_width=True, key="comp_next_fresh"):
+                    _start_over()
 
 
 # ══════════════════════════════════════════════
-# TAB 1 — CONVERT
+# CONVERT
 # ══════════════════════════════════════════════
+
+_DURATIONS = {10: "10 sec", 15: "15 sec", "custom": "Custom"}
+_FITS = {"crop": "Fill & crop", "stretch": "Stretch"}
+_FIT_HINT = {
+    "crop":    "Fills every screen edge to edge. Some edges are trimmed on screens "
+               "with a different shape — nothing is ever squashed.",
+    "stretch": "Nothing is trimmed, but the ad is squashed or stretched on screens "
+               "with a different shape.",
+}
+_SETTING_DEFAULTS = {
+    "set_duration": 10, "set_custom_secs": 20, "set_fit": "crop",
+    "set_smart": True, "set_crf": 18, "set_preset": "slow",
+}
+
+
+def _load_master(name: str, _payload: bytes, slot_duration: int,
+                 use_smart_crop: bool) -> Optional[dict]:
+    """Write the upload to disk, convert stills, probe and analyse it.
+
+    Streamlit re-runs this whole script on every widget interaction. Without a
+    guard, each click re-wrote the upload to disk, re-encoded stills to video,
+    re-probed metadata and re-ran crop analysis — several seconds of ffmpeg per
+    click. Everything here is therefore keyed on a hash of the file's contents.
+    Returns None (after showing the reason) if the file can't be used.
+    """
+    _sig = hashlib.sha256(_payload).hexdigest()[:16] + f"-{slot_duration}"
+
+    file_ext   = Path(name).suffix.lower()
+    input_path = INPUT_DIR / name
+
+    if st.session_state.get("source_sig") != _sig:
+        # A new master invalidates everything derived from the old one —
+        # thumbnails, crop analysis and the previous export results.
+        for _dir in (INPUT_DIR, PREVIEW_DIR):
+            for _old in _dir.iterdir():
+                try:
+                    _old.unlink()
+                except Exception:
+                    pass
+        st.session_state.pop("export_results", None)
+        st.session_state.pop("importance_boxes", None)
+        input_path.write_bytes(_payload)
+
+        if file_ext in (".jpg", ".jpeg", ".png"):
+            video_path = INPUT_DIR / "converted_video.mp4"
+            with st.spinner(f"Turning your image into a {slot_duration}s video…"):
+                try:
+                    image_to_video(input_path, video_path, slot_duration)
+                    input_path = video_path
+                except RuntimeError as exc:
+                    st.error(f"Couldn't convert this image: {exc}")
+                    return None
+
+        st.session_state.source_sig  = _sig
+        st.session_state.source_path = str(input_path)
+    else:
+        input_path = Path(st.session_state.source_path)
+        if not input_path.exists():
+            # Session scratch was swept — force a clean re-ingest next run
+            st.session_state.pop("source_sig", None)
+            st.rerun()
+
+    try:
+        video_w, video_h, duration = probe_video(input_path)
+    except RuntimeError as exc:
+        st.error(f"Couldn't read this file: {exc}")
+        return None
+
+    thumb_path = PREVIEW_DIR / "thumb.jpg"
+    if not thumb_path.exists():
+        generate_thumbnail(input_path, thumb_path)
+
+    importance_boxes: list[tuple[int, int, int, int]] = []
+    if use_smart_crop:
+        if "importance_boxes" in st.session_state:
+            importance_boxes = st.session_state.importance_boxes
+        else:
+            with st.spinner("Finding the important parts of your ad…"):
+                try:
+                    from smart_crop import extract_keyframes, detect_importance_regions, draw_detections
+                    frames = extract_keyframes(input_path)
+                    importance_boxes = detect_importance_regions(frames)
+                    if importance_boxes and thumb_path.exists():
+                        draw_detections(thumb_path, importance_boxes,
+                                        PREVIEW_DIR / "thumb_overlay.jpg")
+                    st.session_state.importance_boxes = importance_boxes
+                except Exception as exc:
+                    st.warning(f"Smart crop isn't available for this file, so it will "
+                               f"be centre-cropped. ({exc})")
+
+    return {
+        "name": name, "ext": file_ext, "path": input_path,
+        "w": video_w, "h": video_h, "duration": duration,
+        "thumb": thumb_path, "boxes": importance_boxes,
+    }
+
 
 if st.session_state.active_tab == "convert":
     templates = load_templates()
@@ -1021,415 +1007,379 @@ if st.session_state.active_tab == "convert":
         )
         st.stop()
 
-    # ── Init session state ─────────────────────────
-    if "selected_keys" not in st.session_state:
-        st.session_state.selected_keys = []
-    if "custom_formats" not in st.session_state:
-        st.session_state.custom_formats = []
+    # ── Session state ──────────────────────────────
+    st.session_state.setdefault("selected_keys", [])
+    st.session_state.setdefault("custom_formats", [])
+    for _k, _v in _SETTING_DEFAULTS.items():
+        st.session_state.setdefault(_k, _v)
+
+    # Settings are drawn in step 3 but needed from step 1 on (a still image is
+    # rendered to the slot length as soon as it is uploaded). Widget callbacks
+    # update these keys before the script re-runs, so reading them here is
+    # always current.
+    slot_duration   = (int(st.session_state.set_custom_secs)
+                       if st.session_state.set_duration == "custom"
+                       else int(st.session_state.set_duration))
+    resize_mode_key = st.session_state.set_fit
+    use_smart_crop  = bool(st.session_state.set_smart) and resize_mode_key == "crop"
+    crf             = int(st.session_state.set_crf)
+    preset          = st.session_state.set_preset
 
     all_keys = sorted(templates.keys())
-    step1_done = bool(st.session_state.selected_keys or st.session_state.custom_formats)
 
     # ════════════════════════════════════
-    # STEP 1 — Select Templates
+    # STEP 1 — Upload
     # ════════════════════════════════════
-    ui.step_header(1, "Select screen templates", done=step1_done)
+    source: Optional[dict] = None
+    with ui.card("upload"):
+        _hdr1 = st.empty()
+        _up_key = f"master_upload_{st.session_state.upload_key}"
 
-    # Venue grouping is derived from the template name ("Menlyn Sky", "Monte
-    # Casino Piazza"). Tags can't carry this — 40 of the 60 templates are
-    # tagged simply "malls" — so the group label is the longest run of leading
-    # words every template in the group shares.
-    _groups: dict[str, list[str]] = {}
-    for _k in all_keys:
-        _groups.setdefault(templates[_k].name.split()[0], []).append(_k)
+        def _on_upload_change():
+            # Only a deliberate remove (✕) forgets the ad. Streamlit also empties
+            # the uploader when the user visits the Compress tab, which used to
+            # silently drop their ad; that case keeps the saved copy below.
+            if st.session_state.get(_up_key) is None:
+                st.session_state.pop("source_name", None)
 
-    def _group_label(keys: list[str]) -> str:
-        words = [templates[k].name.split() for k in keys]
-        shared: list[str] = []
-        for i in range(min(len(w) for w in words)):
-            if all(w[i] == words[0][i] for w in words):
-                shared.append(words[0][i])
-            else:
-                break
-        return (" ".join(shared)).rstrip(" -—·") or templates[keys[0]].name
-
-    _labelled = sorted(
-        ((_group_label(ks), ks) for ks in _groups.values()),
-        key=lambda pair: (-len(pair[1]), pair[0]),
-    )
-    _venue_of = {k: lbl for lbl, ks in _labelled for k in ks}
-
-    def _option_label(key: str) -> str:
-        t = templates[key]
-        detail = (f"{len(t.formats)} formats" if len(t.formats) > 1
-                  else t.primary_resolution)
-        return f"{t.name}  ·  {detail}"
-
-    # ── Venue, then screens ────────────────────────
-    # A grid of 60 cards meant scrolling past every mall to reach one screen.
-    # Narrowing by venue first keeps the list short, and the multiselect itself
-    # accepts typing, so searching by mall, screen or resolution still works
-    # without a separate search field.
-    c_venue, c_all = st.columns([3, 1])
-    with c_venue:
-        _venue_pick = st.selectbox(
-            "Venue",
-            ["All venues"] + [f"{lbl}  ({len(ks)})" for lbl, ks in _labelled],
-            key="tmpl_venue",
-            help="Narrow the list to one mall, or leave on All venues to search everything.",
+        uploaded = st.file_uploader(
+            "Upload your ad",
+            type=["mp4", "mov", "jpg", "jpeg", "png"],
+            label_visibility="collapsed",
+            key=_up_key, on_change=_on_upload_change,
         )
-    _venue_name = _venue_pick.split("  (")[0]
-    _option_keys = ([k for lbl, ks in _labelled if lbl == _venue_name for k in ks]
-                    if _venue_pick != "All venues" else all_keys)
-
-    with c_all:
-        st.markdown('<div style="height:28px"></div>', unsafe_allow_html=True)
-        if _venue_pick != "All venues":
-            if st.button(f"Add all {len(_option_keys)}", use_container_width=True,
-                         key="add_all_venue"):
-                for k in _option_keys:
-                    if k not in st.session_state.selected_keys:
-                        st.session_state.selected_keys.append(k)
-                st.rerun()
-
-    # Selections made under a different venue filter must survive the switch,
-    # so they are held aside and merged back after the widget reports.
-    _held = [k for k in st.session_state.selected_keys if k not in _option_keys]
-    _picked = st.multiselect(
-        "Screens",
-        options=_option_keys,
-        default=[k for k in st.session_state.selected_keys if k in _option_keys],
-        format_func=_option_label,
-        placeholder="Type a mall, screen or resolution…",
-        label_visibility="collapsed",
-    )
-    st.session_state.selected_keys = _held + _picked
-
-    # ── Selection summary ──────────────────────────
-    if st.session_state.selected_keys:
-        _total_outputs = sum(len(templates[k].formats)
-                             for k in st.session_state.selected_keys)
-        c1, c2 = st.columns([6, 1])
-        with c1:
-            st.markdown(
-                ui.badge(f"{len(st.session_state.selected_keys)} screens", "info")
-                + "&nbsp;&nbsp;"
-                + ui.badge(f"{_total_outputs} files will export", "neutral"),
-                unsafe_allow_html=True,
-            )
-        with c2:
-            if st.button("Clear", type="secondary", key="clear_all_tmpl",
-                         use_container_width=True):
-                st.session_state.selected_keys = []
-                st.rerun()
-    else:
-        st.caption(f"{len(all_keys)} templates across {len(_labelled)} venues. "
-                   "Pick a venue, or type to search all of them.")
-
-    # ── Optional: Custom screen size ───────────────
-    _RATIOS = {
-        "16:9  (Landscape HD)":     (16, 9),
-        "9:16  (Portrait HD)":      (9, 16),
-        "4:3   (Classic)":          (4, 3),
-        "3:4   (Portrait classic)": (3, 4),
-        "21:9  (Ultrawide)":        (21, 9),
-        "32:9  (Super ultrawide)":  (32, 9),
-        "2:1   (Slim landscape)":   (2, 1),
-        "1:2   (Slim portrait)":    (1, 2),
-        "1:1   (Square)":           (1, 1),
-        "Custom ratio":             None,
-    }
-
-    with st.expander("➕ Add Custom Screen Size (optional)", expanded=False):
-        mode = st.radio("Input mode", ["By Dimensions", "By Ratio"], horizontal=True, key="custom_mode")
-
-        if mode == "By Dimensions":
-            cc1, cc2, cc3, cc4 = st.columns([2, 2, 3, 1])
-            with cc1:
-                custom_w = st.number_input("Width (px)", min_value=1, max_value=7680, value=1920, step=1, key="custom_w")
-            with cc2:
-                custom_h = st.number_input("Height (px)", min_value=1, max_value=4320, value=1080, step=1, key="custom_h")
-            with cc3:
-                custom_label = st.text_input("Label (optional)", placeholder="e.g. Lobby Screen", key="custom_label")
-            with cc4:
-                st.markdown("<div style='margin-top:28px'>", unsafe_allow_html=True)
-                add_clicked = st.button("Add", key="add_custom_dim")
-                st.markdown("</div>", unsafe_allow_html=True)
-            final_w, final_h = int(custom_w), int(custom_h)
-            final_label = custom_label.strip() or f"{final_w}×{final_h}"
-            if add_clicked:
-                entry = (final_w, final_h, final_label)
-                if entry not in st.session_state.custom_formats:
-                    st.session_state.custom_formats.append(entry)
-                    st.rerun()
-
-        else:  # By Ratio
-            rc1, rc2, rc3 = st.columns([3, 2, 2])
-            with rc1:
-                ratio_choice = st.selectbox("Aspect ratio", list(_RATIOS.keys()), key="custom_ratio")
-            ratio_val = _RATIOS[ratio_choice]
-            if ratio_val is None:
-                cr1, cr2 = st.columns(2)
-                with cr1:
-                    rw_in = st.number_input("Ratio W", min_value=1, value=16, key="cratio_w")
-                with cr2:
-                    rh_in = st.number_input("Ratio H", min_value=1, value=9, key="cratio_h")
-                ratio_val = (int(rw_in), int(rh_in))
-
-            with rc2:
-                anchor = st.selectbox("Set", ["Width", "Height"], key="custom_anchor")
-            with rc3:
-                anchor_px = st.number_input(
-                    f"{anchor} (px)", min_value=8, max_value=7680, value=1920, step=8, key="custom_anchor_px"
-                )
-
-            rw, rh = ratio_val
-            if anchor == "Width":
-                final_w = int(anchor_px)
-                final_h = int(round(anchor_px * rh / rw / 2) * 2)
+        if uploaded:
+            st.session_state.source_name = uploaded.name
+            source = _load_master(uploaded.name, uploaded.getvalue(),
+                                  slot_duration, use_smart_crop)
+        elif st.session_state.get("source_name"):
+            _kept = INPUT_DIR / st.session_state.source_name
+            if _kept.exists():
+                st.caption(f"Using **{_kept.name}** from earlier. Drop a new file "
+                           "above to replace it.")
+                source = _load_master(_kept.name, _kept.read_bytes(),
+                                      slot_duration, use_smart_crop)
             else:
-                final_h = int(anchor_px)
-                final_w = int(round(anchor_px * rw / rh / 2) * 2)
+                st.session_state.pop("source_name", None)
 
-            ratio_label_str = f"{rw}:{rh}"
-            st.info(f"Calculated resolution: **{final_w}×{final_h}** ({ratio_label_str} at {int(anchor_px)}px {anchor.lower()})")
+        if source:
+            _pa, _pb = st.columns([1, 1.3], gap="medium")
+            with _pa:
+                _overlay = PREVIEW_DIR / "thumb_overlay.jpg"
+                if use_smart_crop and source["boxes"] and _overlay.exists():
+                    st.image(str(_overlay), use_container_width=True,
+                             caption="Highlighted areas are kept in shot")
+                elif source["thumb"].exists():
+                    st.image(str(source["thumb"]), use_container_width=True)
+            with _pb:
+                _dur = source["duration"]
+                _len = (f"{_dur:.1f}s → {min(_dur, slot_duration):.0f}s"
+                        if _dur else "—")
+                if not use_smart_crop:
+                    _smart = "Off"
+                elif source["boxes"]:
+                    _smart = f"{len(source['boxes'])} area(s) found"
+                else:
+                    _smart = "Centre crop"
+                ui.facts([
+                    ("Size", f"{source['w']}×{source['h']}"),
+                    ("Length", _len),
+                    ("Type", "Still image" if source["ext"] in (".jpg", ".jpeg", ".png")
+                             else "Video"),
+                    ("Smart crop", _smart),
+                ])
+                # Say plainly what the slot length does to this specific file,
+                # before the user spends time on an export.
+                if _dur and _dur > slot_duration + 0.05:
+                    st.warning(f"This clip is {_dur:.1f}s, so only the **first "
+                               f"{slot_duration}s** will be used. Change the ad "
+                               "length in step 3 if that's wrong.")
+                elif _dur and _dur < slot_duration - 0.05:
+                    st.info(f"This clip is {_dur:.1f}s — shorter than the "
+                            f"{slot_duration}s slot. It exports at its own length "
+                            "and isn't padded or looped.")
 
-            rl1, rl2 = st.columns([4, 1])
-            with rl1:
-                custom_label_r = st.text_input("Label (optional)", placeholder=f"e.g. {ratio_label_str} Screen", key="custom_label_r")
-            with rl2:
-                st.markdown("<div style='margin-top:28px'>", unsafe_allow_html=True)
-                add_clicked_r = st.button("Add", key="add_custom_ratio")
-                st.markdown("</div>", unsafe_allow_html=True)
-            final_label = custom_label_r.strip() or f"{ratio_label_str} — {final_w}×{final_h}"
-            if add_clicked_r:
-                entry = (final_w, final_h, final_label)
-                if entry not in st.session_state.custom_formats:
-                    st.session_state.custom_formats.append(entry)
+        with _hdr1.container():
+            ui.step_header(1, "Upload your ad",
+                           "A video (MP4, MOV) or an image (JPG, PNG). Images become "
+                           "a video of the ad length.",
+                           done=source is not None)
+
+    # ════════════════════════════════════
+    # STEP 2 — Screens
+    # ════════════════════════════════════
+    with ui.card("screens"):
+        _hdr2 = st.empty()
+
+        # Venue grouping is derived from the template name ("Menlyn Sky",
+        # "Monte Casino Piazza") — tags can't carry it, as most are just
+        # "malls". The group label is the longest run of shared leading words.
+        _groups: dict[str, list[str]] = {}
+        for _k in all_keys:
+            _groups.setdefault(templates[_k].name.split()[0], []).append(_k)
+
+        def _group_label(keys: list[str]) -> str:
+            words = [templates[k].name.split() for k in keys]
+            shared: list[str] = []
+            for i in range(min(len(w) for w in words)):
+                if all(w[i] == words[0][i] for w in words):
+                    shared.append(words[0][i])
+                else:
+                    break
+            return (" ".join(shared)).rstrip(" -—·") or templates[keys[0]].name
+
+        _labelled = sorted(
+            ((_group_label(ks), ks) for ks in _groups.values()),
+            key=lambda pair: (-len(pair[1]), pair[0]),
+        )
+
+        def _option_label(key: str) -> str:
+            t = templates[key]
+            detail = (f"{len(t.formats)} formats" if len(t.formats) > 1
+                      else t.primary_resolution)
+            return f"{t.name}  ·  {detail}"
+
+        # Narrow by venue first, then pick screens; the multiselect itself
+        # accepts typing, so searching by mall, screen or size still works.
+        c_venue, c_all = st.columns([3, 1], vertical_alignment="bottom")
+        with c_venue:
+            _venue_pick = st.selectbox(
+                "Mall",
+                ["All malls"] + [f"{lbl}  ({len(ks)})" for lbl, ks in _labelled],
+                key="tmpl_venue",
+            )
+        _venue_name = _venue_pick.split("  (")[0]
+        _option_keys = ([k for lbl, ks in _labelled if lbl == _venue_name for k in ks]
+                        if _venue_pick != "All malls" else all_keys)
+        with c_all:
+            if _venue_pick != "All malls":
+                if st.button(f"Add all {len(_option_keys)}", use_container_width=True,
+                             key="add_all_venue", icon=":material/done_all:"):
+                    for k in _option_keys:
+                        if k not in st.session_state.selected_keys:
+                            st.session_state.selected_keys.append(k)
                     st.rerun()
 
-        if st.session_state.custom_formats:
-            st.markdown("**Custom sizes queued:**")
-            for i, (cw, ch, cl) in enumerate(st.session_state.custom_formats):
-                col_info, col_del = st.columns([5, 1])
-                with col_info:
-                    ar = cw / ch
-                    st.markdown(f"- **{cl}** — {cw}×{ch} &nbsp;`{ar:.2f}:1`")
-                with col_del:
-                    if st.button("✕", key=f"del_custom_{i}"):
-                        st.session_state.custom_formats.pop(i)
+        # Selections made under a different mall filter must survive the
+        # switch, so they are held aside and merged back after the widget.
+        _held = [k for k in st.session_state.selected_keys if k not in _option_keys]
+        _picked = st.multiselect(
+            "Screens",
+            options=_option_keys,
+            default=[k for k in st.session_state.selected_keys if k in _option_keys],
+            format_func=_option_label,
+            placeholder="Search or pick screens — type a mall, screen or size…",
+        )
+        st.session_state.selected_keys = _held + _picked
+
+        # ── Optional: custom sizes & After Effects ────
+        _RATIOS = {
+            "16:9  (Landscape HD)":     (16, 9),
+            "9:16  (Portrait HD)":      (9, 16),
+            "4:3   (Classic)":          (4, 3),
+            "3:4   (Portrait classic)": (3, 4),
+            "21:9  (Ultrawide)":        (21, 9),
+            "32:9  (Super ultrawide)":  (32, 9),
+            "2:1   (Slim landscape)":   (2, 1),
+            "1:2   (Slim portrait)":    (1, 2),
+            "1:1   (Square)":           (1, 1),
+            "Custom ratio":             None,
+        }
+
+        _x1, _x2 = st.columns(2)
+        with _x1.expander("Add a custom size", icon=":material/aspect_ratio:"):
+            mode = ui.segmented("Enter size by", ["By Dimensions", "By Ratio"],
+                                key="custom_mode", default="By Dimensions",
+                                format_func={"By Dimensions": "Pixels",
+                                             "By Ratio": "Aspect ratio"}.get)
+
+            if mode == "By Dimensions":
+                cc1, cc2 = st.columns(2)
+                with cc1:
+                    custom_w = st.number_input("Width (px)", min_value=1, max_value=7680,
+                                               value=1920, step=1, key="custom_w")
+                with cc2:
+                    custom_h = st.number_input("Height (px)", min_value=1, max_value=4320,
+                                               value=1080, step=1, key="custom_h")
+                custom_label = st.text_input("Name (optional)", placeholder="e.g. Lobby screen",
+                                             key="custom_label")
+                final_w, final_h = int(custom_w), int(custom_h)
+                final_label = custom_label.strip() or f"{final_w}×{final_h}"
+                if st.button(f"Add {final_w}×{final_h}", key="add_custom_dim",
+                             icon=":material/add:", use_container_width=True):
+                    entry = (final_w, final_h, final_label)
+                    if entry not in st.session_state.custom_formats:
+                        st.session_state.custom_formats.append(entry)
                         st.rerun()
 
-    # ── Optional: After Effects import ─────────────
-    with st.expander("🎬 Import After Effects compositions (optional)", expanded=False):
-        st.markdown(
-            "Run **`export_comps.jsx`** inside After Effects *(File → Scripts → Run Script File…)*  "
-            "then upload the generated `_comps.json` here."
-        )
-        ae_json_file = st.file_uploader(
-            "Upload AE compositions JSON",
-            type=["json"],
-            key="ae_json_upload",
-            label_visibility="collapsed",
-        )
-        if ae_json_file:
-            try:
-                ae_data = json.loads(ae_json_file.read())
-                if ae_data.get("source") != "AfterEffects" or "compositions" not in ae_data:
-                    st.error("This doesn't look like a file exported by export_comps.jsx.")
+            else:  # By Ratio
+                ratio_choice = st.selectbox("Aspect ratio", list(_RATIOS.keys()),
+                                            key="custom_ratio")
+                ratio_val = _RATIOS[ratio_choice]
+                if ratio_val is None:
+                    cr1, cr2 = st.columns(2)
+                    with cr1:
+                        rw_in = st.number_input("Ratio W", min_value=1, value=16, key="cratio_w")
+                    with cr2:
+                        rh_in = st.number_input("Ratio H", min_value=1, value=9, key="cratio_h")
+                    ratio_val = (int(rw_in), int(rh_in))
+
+                rc2, rc3 = st.columns(2)
+                with rc2:
+                    anchor = st.selectbox("Fix the", ["Width", "Height"], key="custom_anchor")
+                with rc3:
+                    anchor_px = st.number_input(f"{anchor} (px)", min_value=8, max_value=7680,
+                                                value=1920, step=8, key="custom_anchor_px")
+
+                rw, rh = ratio_val
+                if anchor == "Width":
+                    final_w = int(anchor_px)
+                    final_h = int(round(anchor_px * rh / rw / 2) * 2)
                 else:
-                    comps = ae_data["compositions"]
-                    project_name = ae_data.get("project", "AfterEffects")
-                    ae_formats = [
-                        (int(c["width"]), int(c["height"]), c["name"])
-                        for c in comps
-                        if c.get("width") and c.get("height") and c.get("name")
-                    ]
-                    if not ae_formats:
-                        st.warning("No valid compositions found in the JSON.")
+                    final_h = int(anchor_px)
+                    final_w = int(round(anchor_px * rw / rh / 2) * 2)
+
+                ratio_label_str = f"{rw}:{rh}"
+                custom_label_r = st.text_input("Name (optional)",
+                                               placeholder=f"e.g. {ratio_label_str} screen",
+                                               key="custom_label_r")
+                final_label = custom_label_r.strip() or f"{ratio_label_str} — {final_w}×{final_h}"
+                if st.button(f"Add {final_w}×{final_h}", key="add_custom_ratio",
+                             icon=":material/add:", use_container_width=True):
+                    entry = (final_w, final_h, final_label)
+                    if entry not in st.session_state.custom_formats:
+                        st.session_state.custom_formats.append(entry)
+                        st.rerun()
+
+        with _x2.expander("Import from After Effects", icon=":material/movie:"):
+            st.caption(
+                "In After Effects run **export_comps.jsx** "
+                "(File → Scripts → Run Script File…), then upload the `_comps.json` it makes."
+            )
+            ae_json_file = st.file_uploader(
+                "Upload AE compositions JSON", type=["json"],
+                key="ae_json_upload", label_visibility="collapsed",
+            )
+            if ae_json_file:
+                try:
+                    ae_data = json.loads(ae_json_file.read())
+                    if ae_data.get("source") != "AfterEffects" or "compositions" not in ae_data:
+                        st.error("This doesn't look like a file made by export_comps.jsx.")
                     else:
-                        ae_tmpl = Template(
-                            name=project_name,
-                            formats=ae_formats,
-                            description=f"Imported from After Effects — {ae_data.get('exported', '')}",
-                            tags=["aftereffects"],
-                        )
-                        st.session_state["ae_template"] = ae_tmpl
-                        st.success(f"✅ Loaded **{len(ae_formats)}** composition(s) from **{project_name}**")
-                        ae_rows = [
-                            f"| {c['name']} | {c['width']}×{c['height']} | {round(c.get('frameRate', 0), 2)} fps | {round(c.get('duration', 0), 2)}s |"
+                        comps = ae_data["compositions"]
+                        project_name = ae_data.get("project", "AfterEffects")
+                        ae_formats = [
+                            (int(c["width"]), int(c["height"]), c["name"])
                             for c in comps
+                            if c.get("width") and c.get("height") and c.get("name")
                         ]
-                        st.markdown(
-                            "| Composition | Resolution | Frame Rate | Duration |\n"
-                            "|---|---|---|---|\n" + "\n".join(ae_rows)
-                        )
-            except Exception as exc:
-                st.error(f"Could not parse JSON: {exc}")
+                        if not ae_formats:
+                            st.warning("No usable compositions found in this file.")
+                        else:
+                            st.session_state["ae_template"] = Template(
+                                name=project_name,
+                                formats=ae_formats,
+                                description=f"Imported from After Effects — {ae_data.get('exported', '')}",
+                                tags=["aftereffects"],
+                            )
+                            st.success(f"Loaded {len(ae_formats)} composition(s) from "
+                                       f"**{project_name}**")
+                            st.dataframe(
+                                [{"Composition": c["name"],
+                                  "Size": f"{c['width']}×{c['height']}",
+                                  "FPS": round(c.get("frameRate", 0), 2),
+                                  "Length (s)": round(c.get("duration", 0), 2)}
+                                 for c in comps],
+                                hide_index=True, use_container_width=True,
+                            )
+                except Exception as exc:
+                    st.error(f"Couldn't read this file: {exc}")
 
-    ae_tmpl_extra: Optional[Template] = st.session_state.get("ae_template")
+        ae_tmpl_extra: Optional[Template] = st.session_state.get("ae_template")
 
-    # ── Gate: must have at least one template ──────
-    selected_keys = st.session_state.selected_keys
-    selected_templates: list[Template] = [templates[k] for k in selected_keys]
+        # ── Custom sizes queued — visible without opening the expander ──
+        for i, (cw, ch, cl) in enumerate(list(st.session_state.custom_formats)):
+            _ci, _cd = st.columns([6, 1], vertical_alignment="center")
+            with _ci:
+                ui.badges(ui.badge("Custom", "info"), ui.badge(f"{cl} · {cw}×{ch}", "neutral"))
+            with _cd:
+                if st.button("Remove", key=f"del_custom_{i}", type="tertiary",
+                             use_container_width=True):
+                    st.session_state.custom_formats.pop(i)
+                    st.rerun()
 
-    custom_tmpl: Optional[Template] = None
-    if st.session_state.custom_formats:
-        custom_tmpl = Template(
-            name="Custom",
-            formats=list(st.session_state.custom_formats),
-            description="User-defined custom screen sizes",
-            tags=["custom"],
+        selected_keys = st.session_state.selected_keys
+        selected_templates: list[Template] = [templates[k] for k in selected_keys]
+        custom_tmpl: Optional[Template] = None
+        if st.session_state.custom_formats:
+            custom_tmpl = Template(
+                name="Custom",
+                formats=list(st.session_state.custom_formats),
+                description="User-defined custom screen sizes",
+                tags=["custom"],
+            )
+        has_screens = bool(selected_keys or st.session_state.custom_formats or ae_tmpl_extra)
+
+        # ── Selection summary ─────────────────────────
+        if selected_keys:
+            _sum_a, _sum_b = st.columns([5, 1], vertical_alignment="center")
+            with _sum_a:
+                _n_files = sum(len(templates[k].formats) for k in selected_keys)
+                ui.badges(ui.badge(f"{len(selected_keys)} screen(s) selected", "info"),
+                          ui.badge(f"{_n_files} file(s)", "neutral"))
+            with _sum_b:
+                if st.button("Clear all", key="clear_all_tmpl", type="tertiary",
+                             use_container_width=True):
+                    st.session_state.selected_keys = []
+                    st.rerun()
+
+        with _hdr2.container():
+            ui.step_header(2, "Choose screens",
+                           f"{len(all_keys)} screens across {len(_labelled)} malls. "
+                           "Pick a mall, or just start typing.",
+                           done=has_screens)
+
+    # ════════════════════════════════════
+    # STEP 3 — Settings
+    # ════════════════════════════════════
+    with ui.card("settings"):
+        ui.step_header(3, "Check the settings",
+                       "The defaults suit most ads.", done=True)
+        _s1, _s2 = st.columns(2, gap="medium")
+        with _s1:
+            _d = ui.segmented("Ad length", list(_DURATIONS), key="set_duration",
+                              default=10, format_func=_DURATIONS.get,
+                              help="The screen slot length. Longer videos are "
+                                   "trimmed to fit; images are rendered to exactly "
+                                   "this length.")
+            if _d == "custom":
+                st.number_input("Seconds", min_value=1, max_value=300, step=1,
+                                **_bind("set_custom_secs"))
+        with _s2:
+            _f = ui.segmented("Fit to each screen", list(_FITS), key="set_fit",
+                              default="crop", format_func=_FITS.get)
+            st.caption(_FIT_HINT[_f])
+
+        st.toggle(
+            "Smart crop — keep faces, products and text in shot",
+            disabled=_f != "crop",
+            help=f"Finds the busiest part of the frame using {_detection_tier()} "
+                 "and moves the crop so it stays visible. Only applies to Fill & crop.",
+            **_bind("set_smart"),
         )
 
-    if not selected_keys and not st.session_state.custom_formats:
-        st.markdown("---")
-        st.info("👆 Select at least one template above to continue.")
-        st.stop()
+        with st.expander("Advanced encoding", icon=":material/tune:"):
+            st.slider("Quality (CRF — lower is better)", 12, 28,
+                      help="18 looks identical to the original for H.264.",
+                      **_bind("set_crf"))
+            _presets = ["ultrafast", "fast", "medium", "slow", "veryslow"]
+            st.selectbox("Encoding speed", _presets,
+                         help="Slower gives smaller files at the same quality.",
+                         **_bind("set_preset"))
 
     # ════════════════════════════════════
-    # STEP 2 — Upload Master File
+    # STEP 4 — Export
     # ════════════════════════════════════
-    total_formats = sum(len(t.formats) for t in selected_templates)
-    if custom_tmpl:
-        total_formats += len(custom_tmpl.formats)
-
-    st.markdown("---")
-    ui.step_header(2, "Upload your master file")
-
-    uploaded = st.file_uploader(
-        "Upload master file",
-        type=["mp4", "mov", "jpg", "jpeg", "png"],
-        label_visibility="collapsed",
-        key=f"master_upload_{st.session_state.upload_key}",
-    )
-
-    if not uploaded:
-        st.info("Upload an MP4, MOV, JPG or PNG file to continue.")
-        st.stop()
-
-    # Streamlit re-runs this whole script on every widget interaction. Without a
-    # guard, each click re-wrote the upload to disk, re-encoded stills to video,
-    # re-probed metadata and re-ran crop analysis — several seconds of ffmpeg per
-    # click, and the cause of the sluggishness and the download races. Everything
-    # below is therefore keyed on a hash of the file's contents.
-    _payload = uploaded.getvalue()
-    _sig = hashlib.sha256(_payload).hexdigest()[:16] + f"-{slot_duration}"
-
-    file_ext   = Path(uploaded.name).suffix.lower()
-    input_path = INPUT_DIR / uploaded.name
-
-    if st.session_state.get("source_sig") != _sig:
-        # A new master invalidates everything derived from the old one. The
-        # preview thumbnail was only generated "if not exists", and the previous
-        # export results were re-shown until Export was clicked again — so a
-        # fresh upload kept showing (and offering for download) the last file.
-        for _dir in (INPUT_DIR, PREVIEW_DIR):
-            for _old in _dir.iterdir():
-                try:
-                    _old.unlink()
-                except Exception:
-                    pass
-        st.session_state.pop("export_results", None)
-        input_path.write_bytes(_payload)
-
-        # ── Image → Video conversion ───────────────
-        if file_ext in (".jpg", ".jpeg", ".png"):
-            video_path = INPUT_DIR / "converted_video.mp4"
-            with st.spinner(f"Converting still image to a {slot_duration}s video…"):
-                try:
-                    image_to_video(input_path, video_path, slot_duration)
-                    input_path = video_path
-                except RuntimeError as exc:
-                    st.error(f"Conversion failed: {exc}")
-                    st.stop()
-
-        st.session_state.source_sig  = _sig
-        st.session_state.source_path = str(input_path)
-        st.session_state.pop("importance_boxes", None)
-    else:
-        input_path = Path(st.session_state.source_path)
-        if not input_path.exists():
-            # Session scratch was swept — force a clean re-ingest next run
-            st.session_state.pop("source_sig", None)
-            st.rerun()
-
-    st.success(f"Uploaded **{uploaded.name}**")
-    if file_ext in (".jpg", ".jpeg", ".png"):
-        st.caption(f"Still image — converted to a {slot_duration}s video for export.")
-
-    # ── Probe & preview ────────────────────────────
-    try:
-        video_w, video_h, duration = probe_video(input_path)
-    except RuntimeError as exc:
-        st.error(f"Could not read video metadata: {exc}")
-        st.stop()
-
-    thumb_path = PREVIEW_DIR / "thumb.jpg"
-    if not thumb_path.exists():
-        generate_thumbnail(input_path, thumb_path)
-
-    # ── Smart crop detection ────────────────────────
-    importance_boxes: list[tuple[int, int, int, int]] = []
-    if use_smart_crop:
-        if "importance_boxes" in st.session_state:
-            importance_boxes = st.session_state.importance_boxes
-        else:
-            with st.spinner("Analysing content to keep key elements in frame…"):
-                try:
-                    from smart_crop import extract_keyframes, detect_importance_regions, draw_detections
-                    frames = extract_keyframes(input_path)
-                    importance_boxes = detect_importance_regions(frames)
-                    if importance_boxes and thumb_path.exists():
-                        overlay_path = PREVIEW_DIR / "thumb_overlay.jpg"
-                        draw_detections(thumb_path, importance_boxes, overlay_path)
-                    st.session_state.importance_boxes = importance_boxes
-                except Exception as exc:
-                    st.warning(f"Smart crop analysis unavailable: {exc}")
-
-    col_a, col_b = st.columns([1, 2])
-    with col_a:
-        if use_smart_crop and importance_boxes:
-            overlay_path = PREVIEW_DIR / "thumb_overlay.jpg"
-            if overlay_path.exists():
-                st.image(str(overlay_path), caption=f"Detected {len(importance_boxes)} region(s)", use_container_width=True)
-            elif thumb_path.exists():
-                st.image(str(thumb_path), caption="Preview", use_container_width=True)
-        elif thumb_path.exists():
-            st.image(str(thumb_path), caption="Preview", use_container_width=True)
-    with col_b:
-        st.markdown("**Source file**")
-        st.markdown(f"- Resolution: **{video_w}×{video_h}**")
-        if duration:
-            _out_secs = min(duration, slot_duration)
-            st.markdown(
-                f"- Duration: **{duration:.1f}s** → exports at **{_out_secs:.1f}s**"
-            )
-        st.markdown(f"- Templates selected: **{len(selected_templates)}**")
-        st.markdown(f"- Total outputs: **{total_formats}**")
-
-        # Say plainly what the duration cap will do to this specific file,
-        # before the user spends time on an export.
-        if duration:
-            if duration > slot_duration + 0.05:
-                st.warning(
-                    f"This clip is {duration:.1f}s and will be **trimmed to the "
-                    f"first {slot_duration}s**. Change the output duration in the "
-                    "sidebar if that is wrong."
-                )
-            elif duration < slot_duration - 0.05:
-                st.info(
-                    f"This clip is {duration:.1f}s — shorter than the "
-                    f"{slot_duration}s slot. It exports at its own length; "
-                    "it is not padded or looped."
-                )
-        if use_smart_crop:
-            if importance_boxes:
-                st.success(f"🧠 Smart crop active — {len(importance_boxes)} important region(s) detected")
-            else:
-                st.info("🧠 Smart crop: no regions detected, using centre-crop")
-
-    # ── Pre-export plan ─────────────────────────────
     effective_templates = list(selected_templates)
     if ae_tmpl_extra and ae_tmpl_extra not in effective_templates:
         effective_templates.append(ae_tmpl_extra)
@@ -1439,23 +1389,22 @@ if st.session_state.active_tab == "convert":
     # Each job gets its output file name up front. Names were previously built
     # as "<label>_<WxH>.mp4" at export time, and ten of them collide across
     # templates (e.g. "Boardwalk_600x720" from both Boardwalk and Portrait
-    # Screens). The later export overwrote the earlier one and the ZIP held the
-    # same entry twice. Identical name + size is the identical file, so those
-    # are exported once.
+    # Screens). Identical name + size is the identical file, so those are
+    # exported once.
     all_export_jobs: list[tuple[Template, FormatPlan, str]] = []
-    _seen_names: set[str] = set()
-    _source_stem = _keep_name(Path(uploaded.name).stem)
-    for tmpl in effective_templates:
-        for plan in plan_exports(tmpl, video_w, video_h,
-                                 importance_boxes=importance_boxes or None):
-            # Outputs keep the master's own name, then the screen and size:
-            # "Summer Sale_Boardwalk_600x720.mp4".
-            _stem = _safe_name(plan.label or tmpl.name)
-            _fname = f"{_source_stem}_{_stem}_{plan.width}x{plan.height}.mp4"
-            if _fname in _seen_names:
-                continue
-            _seen_names.add(_fname)
-            all_export_jobs.append((tmpl, plan, _fname))
+    _source_stem = _keep_name(Path(source["name"]).stem) if source else ""
+    if source:
+        _seen_names: set[str] = set()
+        for tmpl in effective_templates:
+            for plan in plan_exports(tmpl, source["w"], source["h"],
+                                     importance_boxes=source["boxes"] or None):
+                # "Summer Sale_Boardwalk_600x720.mp4"
+                _stem = _safe_name(plan.label or tmpl.name)
+                _fname = f"{_source_stem}_{_stem}_{plan.width}x{plan.height}.mp4"
+                if _fname in _seen_names:
+                    continue
+                _seen_names.add(_fname)
+                all_export_jobs.append((tmpl, plan, _fname))
 
     # Results are only valid for the exact source + jobs + settings that made
     # them; any change hides the stale results until the next export.
@@ -1465,178 +1414,205 @@ if st.session_state.active_tab == "convert":
         crf, preset, resize_mode_key, slot_duration,
     ]).encode()).hexdigest()[:16]
 
-    # ════════════════════════════════════
-    # STEP 3 — Export
-    # ════════════════════════════════════
-    st.markdown("---")
-    ui.step_header(3, "Export all formats")
-    st.caption(
-        f"{len(all_export_jobs)} output(s) will be generated across "
-        f"{len(effective_templates)} template(s)."
-    )
+    _ready = bool(source and all_export_jobs)
+    output_files: list[Path] = []
+    errors: list[str] = []
+    total = 0
 
-    _export_clicked = st.button("🚀 Export Now", type="primary", use_container_width=True)
-
-    # st.button() is only True on the rerun immediately after its own click, and
-    # clicking a download button also triggers a rerun. Gating the results
-    # section on the button therefore tore down the download widgets mid-
-    # download — the browser's request for the file arrived after the widget
-    # (and its registered data) was gone. Keep the results in session_state so
-    # they survive those reruns.
-    if _export_clicked:
-        for _old in OUTPUT_DIR.iterdir():
-            try:
-                _old.unlink()
-            except Exception:
-                pass
-        for _old in PREVIEW_DIR.iterdir():
-            try:
-                _old.unlink()
-            except Exception:
-                pass
-
-        output_files: list[Path] = []
-        errors: list[str]        = []
-
-        progress_bar = st.progress(0)
-        status_text  = st.empty()
-        total        = len(all_export_jobs)
-
-        for i, (tmpl, plan, fname) in enumerate(all_export_jobs):
-            out = OUTPUT_DIR / fname
-            status_text.markdown(
-                f"⏳ Exporting **{tmpl.name}** — {plan.width}×{plan.height}  ({i+1}/{total})…"
+    with ui.card("export"):
+        ui.step_header(4, "Export")
+        ui.checklist([
+            ("Ad uploaded", source is not None),
+            ("Screens chosen", has_screens),
+            (f"{_DURATIONS.get(st.session_state.set_duration, f'{slot_duration} sec')}"
+             f" · {_FITS[resize_mode_key]}", True),
+        ])
+        with ui.cta("export"):
+            _export_clicked = st.button(
+                f"Export {len(all_export_jobs)} file(s)" if _ready else "Export",
+                type="primary", use_container_width=True, disabled=not _ready,
+                icon=":material/rocket_launch:", key="export_btn",
             )
+        if not _ready:
+            _missing = [t for t, ok in (("upload your ad", source is not None),
+                                        ("choose at least one screen", has_screens))
+                        if not ok]
+            st.caption(("To export, " + " and ".join(_missing) + ".") if _missing
+                       else "Nothing to export yet.")
 
-            try:
-                export_format(
-                    src=input_path,
-                    dst=out,
-                    width=plan.width,
-                    height=plan.height,
-                    crop_x=plan.crop_x,
-                    crop_y=plan.crop_y,
-                    crf=crf,
-                    preset=preset,
-                    resize_mode=resize_mode_key,
-                    max_duration=slot_duration,
-                    scaled_w=plan.scaled_w,
-                    scaled_h=plan.scaled_h,
+        # st.button() is only True on the rerun right after its click, and a
+        # download click also reruns. Results therefore live in session_state
+        # so the download widgets survive those reruns.
+        if _export_clicked:
+            for _dir in (OUTPUT_DIR, PREVIEW_DIR):
+                for _old in _dir.iterdir():
+                    if _dir is PREVIEW_DIR and _old.name in ("thumb.jpg", "thumb_overlay.jpg"):
+                        continue
+                    try:
+                        _old.unlink()
+                    except Exception:
+                        pass
+
+            total = len(all_export_jobs)
+            progress_bar = st.progress(0.0, text="Starting…")
+            for i, (tmpl, plan, fname) in enumerate(all_export_jobs):
+                out = OUTPUT_DIR / fname
+                progress_bar.progress(
+                    i / total,
+                    text=f"Exporting {tmpl.name} — {plan.width}×{plan.height}  ({i + 1} of {total})",
                 )
-                output_files.append(out)
-                log.info("Exported %s", out.name)
-            except RuntimeError as exc:
-                err_msg = f"{tmpl.name} {plan.width}×{plan.height}: {exc}"
-                errors.append(err_msg)
-                log.error(err_msg)
+                try:
+                    export_format(
+                        src=source["path"],
+                        dst=out,
+                        width=plan.width,
+                        height=plan.height,
+                        crop_x=plan.crop_x,
+                        crop_y=plan.crop_y,
+                        crf=crf,
+                        preset=preset,
+                        resize_mode=resize_mode_key,
+                        max_duration=slot_duration,
+                        scaled_w=plan.scaled_w,
+                        scaled_h=plan.scaled_h,
+                    )
+                    output_files.append(out)
+                    log.info("Exported %s", out.name)
+                except RuntimeError as exc:
+                    err_msg = f"{tmpl.name} {plan.width}×{plan.height}: {exc}"
+                    errors.append(err_msg)
+                    log.error(err_msg)
+            progress_bar.empty()
 
-            progress_bar.progress((i + 1) / total)
-
-        status_text.empty()
-
-        st.session_state.export_results = {
-            "files":  [str(p) for p in output_files],
-            "errors": errors,
-            "total":  total,
-            "zip":    None,
-            "sig":    _export_sig,
-        }
-    else:
-        _prev = st.session_state.get("export_results")
-        if not _prev or _prev.get("sig") != _export_sig:
-            st.stop()
-        output_files = [Path(p) for p in _prev["files"] if Path(p).exists()]
-        errors       = list(_prev["errors"])
-        total        = _prev["total"]
-        if not output_files:
-            st.stop()
+            st.session_state.export_results = {
+                "files":  [str(p) for p in output_files],
+                "errors": errors,
+                "total":  total,
+                "zip":    None,
+                "sig":    _export_sig,
+            }
+        else:
+            _prev = st.session_state.get("export_results")
+            if _prev and _prev.get("sig") == _export_sig:
+                output_files = [Path(p) for p in _prev["files"] if Path(p).exists()]
+                errors       = list(_prev["errors"])
+                total        = _prev["total"]
 
     # ── Results ────────────────────────────────────
-    st.markdown("---")
+    if output_files or errors:
+        with ui.card("results"):
+            if output_files:
+                _total_mb = sum(p.stat().st_size for p in output_files) / 1_000_000
+                ui.done_banner(f"{len(output_files)} of {total} file(s) ready",
+                               f"{_total_mb:.1f} MB in total")
 
-    if output_files:
-        st.success(f"✅ {len(output_files)} of {total} format(s) exported successfully.")
+                with ui.cta("download"):
+                    if len(output_files) > 1:
+                        # Build the ZIP once per export. zip_outputs() timestamps
+                        # its name, so rebuilding on every rerun moved the target
+                        # out from under the download token.
+                        _res = st.session_state.get("export_results") or {}
+                        _cached_zip = _res.get("zip")
+                        if _cached_zip and Path(_cached_zip).exists():
+                            zip_path = Path(_cached_zip)
+                        else:
+                            zip_path = zip_outputs(output_files, OUTPUT_DIR, name=_source_stem)
+                            _res["zip"] = str(zip_path)
+                            st.session_state.export_results = _res
+                        st.download_button(
+                            label=f"Download all {len(output_files)} as ZIP",
+                            data=zip_path.read_bytes(),
+                            file_name=zip_path.name,
+                            mime="application/zip",
+                            type="primary", icon=":material/download:",
+                            use_container_width=True, key="dl_zip",
+                        )
+                    else:
+                        _only = output_files[0]
+                        st.download_button(
+                            label=f"Download {_only.name}",
+                            data=_only.read_bytes(), file_name=_only.name,
+                            mime="video/mp4", type="primary",
+                            icon=":material/download:",
+                            use_container_width=True, key="dl_0",
+                        )
 
-        # Thumbnail previews
-        thumb_cols = st.columns(min(len(output_files), 4))
-        for idx, out_file in enumerate(output_files):
-            thumb = PREVIEW_DIR / f"thumb_{out_file.stem}.jpg"
-            if not thumb.exists():
-                generate_thumbnail(out_file, thumb)
-            res = out_file.stem.rsplit("_", 1)[-1].replace("x", "×") if "_" in out_file.stem else out_file.stem
-            file_size = out_file.stat().st_size / 1_000_000
-            with thumb_cols[idx % 4]:
-                if thumb.exists():
-                    st.image(str(thumb), caption=f"{res} — {file_size:.1f} MB", use_container_width=True)
-                else:
-                    st.markdown(f"**{res}** — {file_size:.1f} MB")
+                # Every file as a preview tile with its own download
+                if len(output_files) > 1:
+                    with st.expander("Preview & download single files",
+                                     expanded=len(output_files) <= 6):
+                        _tiles = st.columns(3)
+                        for idx, out_file in enumerate(output_files):
+                            thumb = PREVIEW_DIR / f"thumb_{out_file.stem}.jpg"
+                            if not thumb.exists():
+                                generate_thumbnail(out_file, thumb)
+                            _rest = out_file.stem[len(_source_stem) + 1:] or out_file.stem
+                            _screen, _, _size = _rest.rpartition("_")
+                            _size = _size.replace("x", "×")
+                            _mb = out_file.stat().st_size / 1_000_000
+                            with _tiles[idx % 3]:
+                                if thumb.exists():
+                                    st.image(str(thumb), use_container_width=True)
+                                st.markdown(f"**{_screen.replace('_', ' ') or _size}**  \n"
+                                            f"<small>{_size} · {_mb:.1f} MB</small>",
+                                            unsafe_allow_html=True)
+                                st.download_button(
+                                    label="Download",
+                                    data=out_file.read_bytes(),
+                                    file_name=out_file.name,
+                                    mime="video/mp4",
+                                    key=f"dl_{idx}",
+                                    icon=":material/download:",
+                                    use_container_width=True,
+                                )
 
-        # Download buttons — one per output file, then a ZIP for multi-file
-        st.markdown("#### 📥 Download")
-        dl_cols = st.columns(min(len(output_files), 4))
-        for idx, out_file in enumerate(output_files):
-            _res_label = out_file.stem.rsplit("_", 1)[-1].replace("x", "×") if "_" in out_file.stem else out_file.stem
-            _sz = out_file.stat().st_size / 1_000_000
-            with dl_cols[idx % 4]:
-                st.download_button(
-                    label=f"⬇ {_res_label} ({_sz:.1f} MB)",
-                    data=out_file.read_bytes(),
-                    file_name=out_file.name,
-                    mime="video/mp4",
-                    key=f"dl_{idx}",
-                    use_container_width=True,
-                )
-        if len(output_files) > 1:
-            # Build the ZIP once per export. zip_outputs() names the file with a
-            # timestamp, so rebuilding it on every rerun moved the target out
-            # from under the download token. Mirrors the compress tab's fix.
-            _res = st.session_state.get("export_results") or {}
-            _cached_zip = _res.get("zip")
-            if _cached_zip and Path(_cached_zip).exists():
-                zip_path = Path(_cached_zip)
-            else:
-                zip_path = zip_outputs(output_files, OUTPUT_DIR, name=_source_stem)
-                _res["zip"] = str(zip_path)
-                st.session_state.export_results = _res
-            st.download_button(
-                label="📦 Download All as ZIP",
-                data=zip_path.read_bytes(),
-                file_name=zip_path.name,
-                mime="application/zip",
-                use_container_width=True,
-                key="dl_zip",
-            )
+            if errors:
+                with st.expander(f"{len(errors)} file(s) failed — see why",
+                                 icon=":material/error:"):
+                    for e in errors:
+                        st.error(e)
 
-        # ── Post-download actions ──────────────────────────────────────────
-        st.markdown("---")
-        st.markdown("#### What would you like to do next?")
-        _na, _nb, _nc = st.columns(3)
-        with _na:
-            if st.button("🔄 Convert Another File", type="secondary",
-                         use_container_width=True, key="next_convert_another"):
-                for _k in ["export_results", "source_sig", "source_path",
-                           "importance_boxes"]:
-                    st.session_state.pop(_k, None)
-                st.session_state.upload_key += 1
-                st.rerun()
-        with _nb:
-            if st.button("🗜️ Compress These Files", type="secondary",
-                         use_container_width=True, key="next_compress_these"):
-                st.session_state.compress_queued_files = [str(p) for p in output_files]
-                st.session_state.active_tab = "compress"
-                st.rerun()
-        with _nc:
-            if st.button("🗑️ Start Fresh", type="secondary",
-                         use_container_width=True, key="next_start_fresh"):
-                for _k in ["selected_keys", "custom_formats", "ae_template",
-                            "compress_queued_files", "export_results",
-                            "source_sig", "source_path", "importance_boxes"]:
-                    st.session_state.pop(_k, None)
-                st.session_state.upload_key += 1
-                st.session_state.compress_key += 1
-                st.rerun()
+            st.caption("What next?")
+            _na, _nb, _nc = st.columns(3)
+            with _na:
+                if st.button("Convert another ad", icon=":material/upload:",
+                             use_container_width=True, key="next_convert_another"):
+                    for _k in ["export_results", "source_sig", "source_path",
+                               "source_name", "importance_boxes"]:
+                        st.session_state.pop(_k, None)
+                    st.session_state.upload_key += 1
+                    st.rerun()
+            with _nb:
+                if st.button("Compress these", icon=":material/compress:",
+                             use_container_width=True, key="next_compress_these",
+                             disabled=not output_files):
+                    st.session_state.compress_queued_files = [str(p) for p in output_files]
+                    _go("compress")
+            with _nc:
+                if st.button("Start over", icon=":material/restart_alt:",
+                             use_container_width=True, key="next_start_fresh"):
+                    _start_over()
 
-    if errors:
-        with st.expander(f"⚠️ {len(errors)} format(s) failed — click to see details"):
-            for e in errors:
-                st.error(e)
+
+# ──────────────────────────────────────────────
+# FOOTER — diagnostics, out of the way
+# ──────────────────────────────────────────────
+st.write("")
+with st.expander("Help & diagnostics", icon=":material/help:"):
+    st.markdown(
+        "**Convert** — upload one ad, pick the mall screens, and export a correctly "
+        "sized file for each.  \n"
+        "**Compress** — shrink finished files without changing their size on screen."
+    )
+    if ffmpeg_available():
+        st.caption(f"FFmpeg ready — `{_FFMPEG_BIN}`")
+    else:
+        st.error(f"FFmpeg not found (tried `{_FFMPEG_BIN}`). Exports will fail.")
+    st.caption(f"Smart crop uses {_detection_tier()}.")
+    if st.button("Show recent log", key="show_log"):
+        try:
+            st.text_area("Recent log output", _log_path.read_text()[-3000:],
+                         height=200, label_visibility="collapsed")
+        except FileNotFoundError:
+            st.caption("No log file yet.")
+ui.footer("Primedia Malls · AdScreen Converter")
