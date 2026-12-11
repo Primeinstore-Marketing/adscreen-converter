@@ -1069,6 +1069,22 @@ if st.session_state.active_tab == "convert":
             else:
                 st.session_state.pop("source_name", None)
 
+        # A clip made for a 10, 15 or 30s slot sets the ad length itself, once
+        # per file. The default 10s used to cut every 15s ad short unless the
+        # user remembered to change it in step 3.
+        if (source and source["ext"] not in (".jpg", ".jpeg", ".png")
+                and source["duration"]):
+            _tag = f"{source['name']}|{source['duration']:.2f}"
+            if st.session_state.get("_len_matched") != _tag:
+                st.session_state._len_matched = _tag
+                _match = next((d for d in (10, 15, 30)
+                               if abs(source["duration"] - d) <= 0.5), None)
+                if _match and _match != slot_duration:
+                    st.session_state.set_duration = _match
+                    st.session_state._len_note = (f"Ad length set to **{_match}s** "
+                                                  "to match this clip.")
+                    st.rerun()
+
         if source:
             _pa, _pb = st.columns([1, 1.3], gap="medium")
             with _pa:
@@ -1093,6 +1109,9 @@ if st.session_state.active_tab == "convert":
                              else "Video"),
                     ("Shape", ratio_label(source["w"], source["h"])),
                 ])
+                if st.session_state.get("_len_note"):
+                    st.success(st.session_state.pop("_len_note"),
+                               icon=":material/timer:")
                 # Say plainly what the slot length does to this specific file,
                 # before the user spends time on an export.
                 if _dur and _dur > slot_duration + 0.05:
@@ -1150,13 +1169,36 @@ if st.session_state.active_tab == "convert":
         else:  # keep the spec sheet's order of networks / countries
             _labelled = list(_groups.items())
 
+        # With an ad loaded, every screen says up front whether the ad can go
+        # on it. Users used to pick screens blind and only learn in step 4
+        # that most had to go back to the client.
+        _is_still = bool(source and source["ext"] in (".jpg", ".jpeg", ".png"))
+
+        def _fit(key: str) -> Optional[str]:
+            """None without an ad; else "fits", "shape" or "still"."""
+            if not source:
+                return None
+            t = templates[key]
+            if not all(shapes_match(source["w"], source["h"], f[0], f[1])
+                       for f in t.formats):
+                return "shape"
+            if t.static_only and not _is_still:
+                return "still"
+            return "fits"
+
+        _FIT_MARK = {"fits": "✓ fits", "shape": "✗ wrong shape",
+                     "still": "✗ static only"}
+
         def _option_label(key: str) -> str:
             t = templates[key]
             detail = (f"{len(t.formats)} formats" if len(t.formats) > 1
                       else t.primary_resolution)
+            fit = _fit(key)
             extra = [x for x in (t.description if t.network != "Malls" else "",
-                                 "static only" if t.static_only else "") if x]
-            return f"{t.name}  ·  {detail}" + "".join(f"  ·  {x}" for x in extra)
+                                 "static only" if t.static_only and fit != "still" else "")
+                     if x]
+            mark = f"{_FIT_MARK[fit]}  ·  " if fit else ""
+            return mark + f"{t.name}  ·  {detail}" + "".join(f"  ·  {x}" for x in extra)
 
         # Narrow by venue first, then pick screens; the multiselect itself
         # accepts typing, so searching by mall, screen or size still works.
@@ -1172,11 +1214,16 @@ if st.session_state.active_tab == "convert":
         _option_keys = ([k for lbl, ks in _labelled if lbl == _venue_name for k in ks]
                         if _venue_pick != _all_label
                         else [k for _, ks in _labelled for k in ks])
+        # With an ad loaded the bulk button adds only the screens it fits —
+        # adding ones it can't go on would just fill the return list.
+        _fitting = [k for k in _option_keys if _fit(k) == "fits"]
+        _bulk = _fitting if source else (_option_keys if _venue_pick != _all_label else [])
         with c_all:
-            if _venue_pick != _all_label:
-                if st.button(f"Add all {len(_option_keys)}", use_container_width=True,
-                             key="add_all_venue", icon=":material/done_all:"):
-                    for k in _option_keys:
+            if _bulk:
+                if st.button(f"Add {len(_bulk)} that fit" if source else f"Add all {len(_bulk)}",
+                             use_container_width=True, key="add_all_venue",
+                             icon=":material/done_all:"):
+                    for k in _bulk:
                         if k not in st.session_state.selected_keys:
                             st.session_state.selected_keys.append(k)
                     st.rerun()
@@ -1192,6 +1239,27 @@ if st.session_state.active_tab == "convert":
             placeholder=_NET_SEARCH[_net],
         )
         st.session_state.selected_keys = _held + _picked
+
+        if source:
+            _ad_shape = (f"{source['w']}×{source['h']} "
+                         f"({ratio_label(source['w'], source['h'])}) "
+                         f"{'image' if _is_still else 'video'}")
+            st.caption(f"**{len(_fitting)} of {len(_option_keys)}** screens here can "
+                       f"take this {_ad_shape}." if _fitting else
+                       f"None of the screens here can take this {_ad_shape}.")
+
+        # Picks outside the current filter (another network, or another mall
+        # in this one) aren't shown in the box above; list them so they can't
+        # be forgotten — they will still be exported.
+        _elsewhere: dict[str, list[str]] = {}
+        for k in _held:
+            if k in templates:
+                _where = (templates[k].network if templates[k].network != _net
+                          else f"other {_NET_GROUP_PLURAL[_net]}")
+                _elsewhere.setdefault(_where, []).append(templates[k].name)
+        for _n, _names in _elsewhere.items():
+            st.caption(f"Also selected in **{_n}**: " + ", ".join(_names[:6])
+                       + (f" and {len(_names) - 6} more" if len(_names) > 6 else ""))
 
         # ── Optional: custom sizes & After Effects ────
         _RATIOS = {
@@ -1370,7 +1438,8 @@ if st.session_state.active_tab == "convert":
     # ════════════════════════════════════
     with ui.card("settings"):
         ui.step_header(3, "Check the settings",
-                       "The defaults suit most ads.", done=True)
+                       "The defaults suit most ads.",
+                       done=source is not None and has_screens)
         _s1, _s2 = st.columns(2, gap="medium")
         with _s1:
             _d = ui.segmented("Ad length", list(_DURATIONS), key="set_duration",
@@ -1393,6 +1462,11 @@ if st.session_state.active_tab == "convert":
                         f"play{'s' if len(_who) == 1 else ''} **{_secs}s** slots, "
                         f"but the ad length is {slot_duration}s.",
                         icon=":material/timer:")
+                if _secs in _DURATIONS and st.button(
+                        f"Use {_secs}s", key=f"use_slot_{_secs}", type="tertiary",
+                        icon=":material/timer:"):
+                    st.session_state.set_duration = _secs
+                    st.rerun()
         with _s2:
             st.caption("**Fit to each screen**  \nThe ad is only ever resized "
                        "as a whole — never cropped, padded, stretched or squashed. "
@@ -1477,31 +1551,45 @@ if st.session_state.active_tab == "convert":
         # Screens the ad doesn't fit: say so plainly, with what to ask for.
         if source and returned_jobs:
             _ad_ratio = ratio_label(source["w"], source["h"])
-            st.error(
-                f"**Return to client — {len(returned_jobs)} screen(s) don't match "
-                f"this ad's shape ({source['w']}×{source['h']}, {_ad_ratio}).** "
-                "They won't be exported: the ad would have to be cropped, "
-                "stretched or squashed. Ask for a version made at these sizes:",
-                icon=":material/assignment_return:",
-            )
             _sizes: dict[tuple[int, int], list[str]] = {}
             for _tmpl, _plan, _ in returned_jobs:
                 _sizes.setdefault((_plan.width, _plan.height), []).append(
                     _plan.label or _tmpl.name)
-            st.markdown("\n".join(
-                f"- **{w}×{h}** ({ratio_label(w, h)}) — {', '.join(names)}"
-                for (w, h), names in sorted(_sizes.items())))
+            st.error(
+                f"**Return to client — {len(returned_jobs)} screen(s) don't match "
+                f"this ad's shape ({source['w']}×{source['h']}, {_ad_ratio}).** "
+                "They won't be exported: the ad would have to be cropped, "
+                "stretched or squashed. Ask for a version made at these sizes:\n\n"
+                + "\n".join(f"- **{w}×{h}** ({ratio_label(w, h)}) — {', '.join(names)}"
+                            for (w, h), names in sorted(_sizes.items())),
+                icon=":material/assignment_return:",
+            )
 
         if source and static_jobs:
             st.error(
                 f"**Return to client — {len(static_jobs)} screen(s) take static "
                 "artwork only (JPEG or PNG, no animation).** This ad is a video, so "
-                "they won't be exported. Ask for a still at these sizes:",
+                "they won't be exported. Ask for a still at these sizes:\n\n"
+                + "\n".join(f"- **{_p.width}×{_p.height}** — {_p.label or _t.name}"
+                            for _t, _p, _ in static_jobs),
                 icon=":material/assignment_return:",
             )
-            st.markdown("\n".join(
-                f"- **{_p.width}×{_p.height}** — {_p.label or _t.name}"
-                for _t, _p, _ in static_jobs))
+
+        # A ready-to-send note for the client, with a copy button.
+        if source and (returned_jobs or static_jobs):
+            _lines = [f"Hi,\n\nThank you for the artwork \"{source['name']}\" "
+                      f"({source['w']}x{source['h']}). It can't be used as supplied on "
+                      "the screens below — their size or format is different, and we "
+                      "never crop, stretch or squash artwork. Please supply artwork "
+                      "made at these sizes:\n"]
+            _lines += [f"- {_p.width}x{_p.height} px — {_p.label or _t.name}"
+                       for _t, _p, _ in returned_jobs]
+            _lines += [f"- {_p.width}x{_p.height} px, static JPEG or PNG only (no "
+                       f"animation) — {_p.label or _t.name}" for _t, _p, _ in static_jobs]
+            _lines += ["\nThank you."]
+            with st.expander("Message for the client", icon=":material/mail:"):
+                st.caption("Copy with the button at the top-right of the box.")
+                st.code("\n".join(_lines), language=None, wrap_lines=True)
 
         with ui.cta("export"):
             _export_clicked = st.button(
