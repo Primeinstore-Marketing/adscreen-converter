@@ -1,0 +1,18 @@
+{
+  "name": "BLED005 Gaborone",
+  "network": "Rest of Africa",
+  "group": "Botswana",
+  "order": 72,
+  "formats": [
+    [
+      960,
+      480
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "roa",
+    "botswana"
+  ]
+}

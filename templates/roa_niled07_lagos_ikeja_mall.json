@@ -1,0 +1,18 @@
+{
+  "name": "NILED07 Lagos Ikeja Mall",
+  "network": "Rest of Africa",
+  "group": "Nigeria",
+  "order": 64,
+  "formats": [
+    [
+      1920,
+      480
+    ]
+  ],
+  "slot_seconds": 10,
+  "static_only": false,
+  "tags": [
+    "roa",
+    "nigeria"
+  ]
+}

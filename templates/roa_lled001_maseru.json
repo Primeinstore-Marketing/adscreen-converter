@@ -1,0 +1,18 @@
+{
+  "name": "LLED001 Maseru",
+  "network": "Rest of Africa",
+  "group": "Lesotho",
+  "order": 76,
+  "formats": [
+    [
+      580,
+      290
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "roa",
+    "lesotho"
+  ]
+}

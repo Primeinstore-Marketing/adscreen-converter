@@ -1,0 +1,19 @@
+{
+  "name": "FDN016",
+  "network": "Outdoor",
+  "group": "FDN Freeway Network",
+  "order": 29,
+  "formats": [
+    [
+      1560,
+      400
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": true,
+  "tags": [
+    "outdoor",
+    "fdn freeway network"
+  ],
+  "description": "Western Cape"
+}

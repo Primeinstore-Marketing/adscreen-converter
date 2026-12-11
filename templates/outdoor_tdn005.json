@@ -1,0 +1,19 @@
+{
+  "name": "TDN005",
+  "network": "Outdoor",
+  "group": "TDN Township Network",
+  "order": 15,
+  "formats": [
+    [
+      768,
+      384
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "tdn township network"
+  ],
+  "description": "Eastern Cape"
+}

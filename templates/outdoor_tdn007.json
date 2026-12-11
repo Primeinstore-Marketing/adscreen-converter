@@ -1,0 +1,19 @@
+{
+  "name": "TDN007",
+  "network": "Outdoor",
+  "group": "TDN Township Network",
+  "order": 16,
+  "formats": [
+    [
+      1920,
+      1080
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "tdn township network"
+  ],
+  "description": "KwaMashu"
+}

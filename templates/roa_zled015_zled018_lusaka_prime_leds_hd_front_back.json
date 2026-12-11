@@ -1,0 +1,18 @@
+{
+  "name": "ZLED015–ZLED018 Lusaka Prime LEDs HD (front & back)",
+  "network": "Rest of Africa",
+  "group": "Zambia",
+  "order": 71,
+  "formats": [
+    [
+      1920,
+      1080
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "roa",
+    "zambia"
+  ]
+}

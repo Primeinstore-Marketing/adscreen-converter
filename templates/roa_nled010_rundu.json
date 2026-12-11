@@ -1,0 +1,18 @@
+{
+  "name": "NLED010 Rundu",
+  "network": "Rest of Africa",
+  "group": "Namibia",
+  "order": 61,
+  "formats": [
+    [
+      286,
+      220
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "roa",
+    "namibia"
+  ]
+}

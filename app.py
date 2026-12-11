@@ -172,6 +172,16 @@ class Template:
     description: str = ""
     tags: list[str] = field(default_factory=list)
     safe_zones: list[dict] = field(default_factory=list)
+    # "Malls", "Outdoor" or "Rest of Africa"; mall files predate the field.
+    network: str = "Malls"
+    # Sub-group in the picker (e.g. "FDN Freeway Network", "Zambia"). Malls
+    # are grouped by name instead, so it is empty for them.
+    group: str = ""
+    slot_seconds: Optional[int] = None
+    # Position in the spec sheet, so Outdoor / ROA list in the sheet's order.
+    order: int = 0
+    # Screens that only take JPEG/PNG artwork (no animation).
+    static_only: bool = False
 
     @property
     def primary_resolution(self) -> str:
@@ -190,6 +200,11 @@ class Template:
             description=data.get("description", ""),
             tags=data.get("tags", []),
             safe_zones=data.get("safe_zones", []),
+            network=data.get("network", "Malls"),
+            group=data.get("group", ""),
+            slot_seconds=data.get("slot_seconds"),
+            order=int(data.get("order", 0)),
+            static_only=bool(data.get("static_only", False)),
         )
 
 
@@ -291,6 +306,22 @@ def export_format(
     return _run(cmd)
 
 
+def export_still(src: Path, dst: Path, width: int, height: int) -> None:
+    """Resize a still (JPEG/PNG) as a whole for a static-only screen. Like
+    export_format, only ever a uniform resize of a shape-matched ad."""
+    cmd = [_FFMPEG_BIN, "-y", "-i", str(src),
+           "-vf", f"scale={width}:{height}:flags=lanczos,setsar=1",
+           "-frames:v", "1"]
+    if dst.suffix.lower() in (".jpg", ".jpeg"):
+        cmd += ["-q:v", "2"]
+    _run(cmd + [str(dst)])
+
+
+def _mime(path: Path) -> str:
+    return {".png": "image/png", ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg"}.get(path.suffix.lower(), "video/mp4")
+
+
 def _run(cmd: list, check: bool = True) -> subprocess.CompletedProcess:
     log.info("Running: %s", " ".join(cmd))
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
@@ -334,6 +365,7 @@ class FormatPlan:
     height: int
     label: str = ""
     fits: bool = True
+    static_only: bool = False
 
 
 def shapes_match(src_w: int, src_h: int, dst_w: int, dst_h: int) -> bool:
@@ -360,7 +392,8 @@ def plan_exports(template: Template, video_w: int, video_h: int) -> list[FormatP
         target_w, target_h = fmt[0], fmt[1]
         label = fmt[2] if len(fmt) > 2 else ""
         plans.append(FormatPlan(width=target_w, height=target_h, label=label,
-                                fits=shapes_match(video_w, video_h, target_w, target_h)))
+                                fits=shapes_match(video_w, video_h, target_w, target_h),
+                                static_only=template.static_only))
     return plans
 
 
@@ -459,7 +492,7 @@ _TABS = {"convert": "Convert to screens", "compress": "Compress files"}
 with st.container(horizontal=True, horizontal_alignment="distribute",
                   vertical_alignment="center", key="app_header"):
     ui.app_header(BASE_DIR / "img" / "logo_header.png", "AdScreen Converter",
-                  "One master file → every mall screen format")
+                  "One master file → every screen format")
     ui.segmented("Task", list(_TABS), key="active_tab", default="convert",
                  format_func=_TABS.get, label_visibility="collapsed")
 
@@ -881,7 +914,18 @@ if st.session_state.active_tab == "compress":
 # CONVERT
 # ══════════════════════════════════════════════
 
-_DURATIONS = {10: "10 sec", 15: "15 sec", "custom": "Custom"}
+_DURATIONS = {10: "10 sec", 15: "15 sec", 30: "30 sec", "custom": "Custom"}
+_NETWORKS = ["Malls", "Outdoor", "Rest of Africa"]
+_NET_ALL = {"Malls": "All malls", "Outdoor": "All outdoor networks",
+            "Rest of Africa": "All countries"}
+_NET_GROUP = {"Malls": "Mall", "Outdoor": "Network", "Rest of Africa": "Country"}
+_NET_GROUP_PLURAL = {"Malls": "malls", "Outdoor": "networks",
+                     "Rest of Africa": "countries"}
+_NET_SEARCH = {
+    "Malls": "Search or pick screens — type a mall, screen or size…",
+    "Outdoor": "Search or pick sites — type a site code (UDN003, RTV015), place or size…",
+    "Rest of Africa": "Search or pick screens — type a country, city, code or size…",
+}
 _SETTING_DEFAULTS = {
     "set_duration": 10, "set_custom_secs": 20,
     "set_crf": 18, "set_preset": "slow",
@@ -1072,12 +1116,21 @@ if st.session_state.active_tab == "convert":
     with ui.card("screens"):
         _hdr2 = st.empty()
 
-        # Venue grouping is derived from the template name ("Menlyn Sky",
-        # "Monte Casino Piazza") — tags can't carry it, as most are just
-        # "malls". The group label is the longest run of shared leading words.
+        # Network first (Malls / Outdoor / Rest of Africa), then a group
+        # within it. Selections in one network survive switching to another.
+        _networks = [n for n in _NETWORKS if any(t.network == n for t in templates.values())]
+        _net = ui.segmented("Network", _networks, key="tmpl_network",
+                            default=_networks[0], label_visibility="collapsed")
+        _net_keys = sorted((k for k in all_keys if templates[k].network == _net),
+                           key=lambda k: (templates[k].order, k))
+
+        # Outdoor and ROA files name their group (network or country). Mall
+        # grouping is derived from the template name ("Menlyn Sky", "Monte
+        # Casino Piazza") — the label is the longest run of shared leading words.
         _groups: dict[str, list[str]] = {}
-        for _k in all_keys:
-            _groups.setdefault(templates[_k].name.split()[0], []).append(_k)
+        for _k in _net_keys:
+            _groups.setdefault(templates[_k].group or templates[_k].name.split()[0],
+                               []).append(_k)
 
         def _group_label(keys: list[str]) -> str:
             words = [templates[k].name.split() for k in keys]
@@ -1089,31 +1142,38 @@ if st.session_state.active_tab == "convert":
                     break
             return (" ".join(shared)).rstrip(" -—·") or templates[keys[0]].name
 
-        _labelled = sorted(
-            ((_group_label(ks), ks) for ks in _groups.values()),
-            key=lambda pair: (-len(pair[1]), pair[0]),
-        )
+        if _net == "Malls":
+            _labelled = sorted(
+                ((_group_label(ks), ks) for ks in _groups.values()),
+                key=lambda pair: (-len(pair[1]), pair[0]),
+            )
+        else:  # keep the spec sheet's order of networks / countries
+            _labelled = list(_groups.items())
 
         def _option_label(key: str) -> str:
             t = templates[key]
             detail = (f"{len(t.formats)} formats" if len(t.formats) > 1
                       else t.primary_resolution)
-            return f"{t.name}  ·  {detail}"
+            extra = [x for x in (t.description if t.network != "Malls" else "",
+                                 "static only" if t.static_only else "") if x]
+            return f"{t.name}  ·  {detail}" + "".join(f"  ·  {x}" for x in extra)
 
         # Narrow by venue first, then pick screens; the multiselect itself
         # accepts typing, so searching by mall, screen or size still works.
         c_venue, c_all = st.columns([3, 1], vertical_alignment="bottom")
         with c_venue:
+            _all_label = _NET_ALL[_net]
             _venue_pick = st.selectbox(
-                "Mall",
-                ["All malls"] + [f"{lbl}  ({len(ks)})" for lbl, ks in _labelled],
-                key="tmpl_venue",
+                _NET_GROUP[_net],
+                [_all_label] + [f"{lbl}  ({len(ks)})" for lbl, ks in _labelled],
+                key=f"tmpl_venue_{_net}",
             )
         _venue_name = _venue_pick.split("  (")[0]
         _option_keys = ([k for lbl, ks in _labelled if lbl == _venue_name for k in ks]
-                        if _venue_pick != "All malls" else all_keys)
+                        if _venue_pick != _all_label
+                        else [k for _, ks in _labelled for k in ks])
         with c_all:
-            if _venue_pick != "All malls":
+            if _venue_pick != _all_label:
                 if st.button(f"Add all {len(_option_keys)}", use_container_width=True,
                              key="add_all_venue", icon=":material/done_all:"):
                     for k in _option_keys:
@@ -1129,7 +1189,7 @@ if st.session_state.active_tab == "convert":
             options=_option_keys,
             default=[k for k in st.session_state.selected_keys if k in _option_keys],
             format_func=_option_label,
-            placeholder="Search or pick screens — type a mall, screen or size…",
+            placeholder=_NET_SEARCH[_net],
         )
         st.session_state.selected_keys = _held + _picked
 
@@ -1286,8 +1346,13 @@ if st.session_state.active_tab == "convert":
             _sum_a, _sum_b = st.columns([5, 1], vertical_alignment="center")
             with _sum_a:
                 _n_files = sum(len(templates[k].formats) for k in selected_keys)
+                _per_net = {n: c for n in _NETWORKS
+                            if (c := sum(templates[k].network == n for k in selected_keys))}
+                # Picks can span networks; say where they are when they do.
+                _split = ([ui.badge(f"{n}: {c}", "neutral") for n, c in _per_net.items()]
+                          if len(_per_net) > 1 else [])
                 ui.badges(ui.badge(f"{len(selected_keys)} screen(s) selected", "info"),
-                          ui.badge(f"{_n_files} file(s)", "neutral"))
+                          ui.badge(f"{_n_files} file(s)", "neutral"), *_split)
             with _sum_b:
                 if st.button("Clear all", key="clear_all_tmpl", type="tertiary",
                              use_container_width=True):
@@ -1296,8 +1361,8 @@ if st.session_state.active_tab == "convert":
 
         with _hdr2.container():
             ui.step_header(2, "Choose screens",
-                           f"{len(all_keys)} screens across {len(_labelled)} malls. "
-                           "Pick a mall, or just start typing.",
+                           f"{len(_net_keys)} {_net} screens across {len(_labelled)} "
+                           f"{_NET_GROUP_PLURAL[_net]}. Pick one, or just start typing.",
                            done=has_screens)
 
     # ════════════════════════════════════
@@ -1316,6 +1381,18 @@ if st.session_state.active_tab == "convert":
             if _d == "custom":
                 st.number_input("Seconds", min_value=1, max_value=300, step=1,
                                 **_bind("set_custom_secs"))
+            # Outdoor / ROA screens state their slot (Rank TV 30s, Nigeria
+            # 10s); flag any chosen screen whose slot differs from this length.
+            _slots: dict[int, list[str]] = {}
+            for _t in selected_templates:
+                if _t.slot_seconds and _t.slot_seconds != slot_duration:
+                    _slots.setdefault(_t.slot_seconds, []).append(_t.group or _t.name)
+            for _secs, _who in sorted(_slots.items()):
+                _who = sorted(set(_who))
+                st.info(f"{', '.join(_who[:3])}{' and others' if len(_who) > 3 else ''} "
+                        f"play{'s' if len(_who) == 1 else ''} **{_secs}s** slots, "
+                        f"but the ad length is {slot_duration}s.",
+                        icon=":material/timer:")
         with _s2:
             st.caption("**Fit to each screen**  \nThe ad is only ever resized "
                        "as a whole — never cropped, padded, stretched or squashed. "
@@ -1349,20 +1426,31 @@ if st.session_state.active_tab == "convert":
     # Screens whose shape differs from the ad's are never exported: the ad
     # would have to be cropped, padded or distorted. They are collected in
     # returned_jobs so the creative can go back to the client for that size.
+    #
+    # Static-only screens (no animation) get the still itself, resized, in its
+    # own format; a video can't go on them, so it is returned too.
     all_export_jobs: list[tuple[Template, FormatPlan, str]] = []
-    returned_jobs:   list[tuple[Template, FormatPlan, str]] = []
+    returned_jobs:   list[tuple[Template, FormatPlan, str]] = []   # wrong shape
+    static_jobs:     list[tuple[Template, FormatPlan, str]] = []   # needs a still
     _source_stem = _keep_name(Path(source["name"]).stem) if source else ""
+    _src_is_still = bool(source and source["ext"] in (".jpg", ".jpeg", ".png"))
     if source:
         _seen_names: set[str] = set()
         for tmpl in effective_templates:
             for plan in plan_exports(tmpl, source["w"], source["h"]):
                 # "Summer Sale_Boardwalk_600x720.mp4"
                 _stem = _safe_name(plan.label or tmpl.name)
-                _fname = f"{_source_stem}_{_stem}_{plan.width}x{plan.height}.mp4"
+                _ext = source["ext"] if plan.static_only and _src_is_still else ".mp4"
+                _fname = f"{_source_stem}_{_stem}_{plan.width}x{plan.height}{_ext}"
                 if _fname in _seen_names:
                     continue
                 _seen_names.add(_fname)
-                (all_export_jobs if plan.fits else returned_jobs).append((tmpl, plan, _fname))
+                if not plan.fits:
+                    returned_jobs.append((tmpl, plan, _fname))
+                elif plan.static_only and not _src_is_still:
+                    static_jobs.append((tmpl, plan, _fname))
+                else:
+                    all_export_jobs.append((tmpl, plan, _fname))
 
     # Results are only valid for the exact source + jobs + settings that made
     # them; any change hides the stale results until the next export.
@@ -1404,6 +1492,17 @@ if st.session_state.active_tab == "convert":
                 f"- **{w}×{h}** ({ratio_label(w, h)}) — {', '.join(names)}"
                 for (w, h), names in sorted(_sizes.items())))
 
+        if source and static_jobs:
+            st.error(
+                f"**Return to client — {len(static_jobs)} screen(s) take static "
+                "artwork only (JPEG or PNG, no animation).** This ad is a video, so "
+                "they won't be exported. Ask for a still at these sizes:",
+                icon=":material/assignment_return:",
+            )
+            st.markdown("\n".join(
+                f"- **{_p.width}×{_p.height}** — {_p.label or _t.name}"
+                for _t, _p, _ in static_jobs))
+
         with ui.cta("export"):
             _export_clicked = st.button(
                 f"Export {len(all_export_jobs)} file(s)" if _ready else "Export",
@@ -1415,8 +1514,8 @@ if st.session_state.active_tab == "convert":
                                         ("choose at least one screen", has_screens))
                         if not ok]
             st.caption(("To export, " + " and ".join(_missing) + ".") if _missing
-                       else "None of the chosen screens match this ad's shape, "
-                            "so there is nothing to export." if returned_jobs
+                       else "None of the chosen screens can take this ad, "
+                            "so there is nothing to export." if returned_jobs or static_jobs
                        else "Nothing to export yet.")
 
         # What each screen will actually show, before anything is encoded.
@@ -1461,6 +1560,13 @@ if st.session_state.active_tab == "convert":
                     text=f"Exporting {tmpl.name} — {plan.width}×{plan.height}  ({i + 1} of {total})",
                 )
                 try:
+                    if out.suffix != ".mp4":
+                        # Static-only screen: the original still, resized.
+                        export_still(INPUT_DIR / source["name"], out,
+                                     plan.width, plan.height)
+                        output_files.append(out)
+                        log.info("Exported %s", out.name)
+                        continue
                     export_format(
                         src=source["path"],
                         dst=out,
@@ -1526,7 +1632,7 @@ if st.session_state.active_tab == "convert":
                         st.download_button(
                             label=f"Download {_only.name}",
                             data=_only.read_bytes(), file_name=_only.name,
-                            mime="video/mp4", type="primary",
+                            mime=_mime(_only), type="primary",
                             icon=":material/download:",
                             use_container_width=True, key="dl_0",
                         )
@@ -1537,9 +1643,12 @@ if st.session_state.active_tab == "convert":
                                      expanded=len(output_files) <= 6):
                         _tiles = st.columns(3)
                         for idx, out_file in enumerate(output_files):
-                            thumb = PREVIEW_DIR / f"thumb_{out_file.stem}.jpg"
-                            if not thumb.exists():
-                                generate_thumbnail(out_file, thumb)
+                            if out_file.suffix != ".mp4":
+                                thumb = out_file
+                            else:
+                                thumb = PREVIEW_DIR / f"thumb_{out_file.stem}.jpg"
+                                if not thumb.exists():
+                                    generate_thumbnail(out_file, thumb)
                             _rest = out_file.stem[len(_source_stem) + 1:] or out_file.stem
                             _screen, _, _size = _rest.rpartition("_")
                             _size = _size.replace("x", "×")
@@ -1554,7 +1663,7 @@ if st.session_state.active_tab == "convert":
                                     label="Download",
                                     data=out_file.read_bytes(),
                                     file_name=out_file.name,
-                                    mime="video/mp4",
+                                    mime=_mime(out_file),
                                     key=f"dl_{idx}",
                                     icon=":material/download:",
                                     use_container_width=True,
@@ -1594,7 +1703,8 @@ if st.session_state.active_tab == "convert":
 st.write("")
 with st.expander("Help & diagnostics", icon=":material/help:"):
     st.markdown(
-        "**Convert** — upload one ad, pick the mall screens, and export a correctly "
+        "**Convert** — upload one ad, pick the mall, outdoor or Rest of Africa screens, "
+        "and export a correctly "
         "sized file for each.  \n"
         "**Compress** — shrink finished files without changing their size on screen."
     )
@@ -1608,4 +1718,4 @@ with st.expander("Help & diagnostics", icon=":material/help:"):
                          height=200, label_visibility="collapsed")
         except FileNotFoundError:
             st.caption("No log file yet.")
-ui.footer("Primedia Malls · AdScreen Converter")
+ui.footer("Primedia Out of Home · AdScreen Converter")

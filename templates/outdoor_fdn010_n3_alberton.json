@@ -1,0 +1,18 @@
+{
+  "name": "FDN010 N3 Alberton",
+  "network": "Outdoor",
+  "group": "FDN Freeway Network",
+  "order": 24,
+  "formats": [
+    [
+      1792,
+      448
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "fdn freeway network"
+  ]
+}

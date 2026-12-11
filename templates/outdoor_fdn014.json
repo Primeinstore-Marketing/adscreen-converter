@@ -1,0 +1,18 @@
+{
+  "name": "FDN014",
+  "network": "Outdoor",
+  "group": "FDN Freeway Network",
+  "order": 27,
+  "formats": [
+    [
+      1792,
+      448
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "fdn freeway network"
+  ]
+}

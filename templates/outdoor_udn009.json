@@ -1,0 +1,18 @@
+{
+  "name": "UDN009",
+  "network": "Outdoor",
+  "group": "UDN Network",
+  "order": 8,
+  "formats": [
+    [
+      576,
+      288
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "udn network"
+  ]
+}

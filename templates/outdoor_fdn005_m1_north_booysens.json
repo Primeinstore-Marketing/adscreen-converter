@@ -1,0 +1,18 @@
+{
+  "name": "FDN005 M1 North Booysens",
+  "network": "Outdoor",
+  "group": "FDN Freeway Network",
+  "order": 20,
+  "formats": [
+    [
+      1056,
+      264
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "fdn freeway network"
+  ]
+}

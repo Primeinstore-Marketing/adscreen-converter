@@ -1,0 +1,19 @@
+{
+  "name": "UDN018",
+  "network": "Outdoor",
+  "group": "UDN Network",
+  "order": 11,
+  "formats": [
+    [
+      1020,
+      1080
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "udn network"
+  ],
+  "description": "Eastern Cape"
+}

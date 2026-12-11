@@ -1,0 +1,19 @@
+{
+  "name": "UDN007",
+  "network": "Outdoor",
+  "group": "UDN Network",
+  "order": 6,
+  "formats": [
+    [
+      1280,
+      640
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": true,
+  "tags": [
+    "outdoor",
+    "udn network"
+  ],
+  "description": "Western Cape"
+}
