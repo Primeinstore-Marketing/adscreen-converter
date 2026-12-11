@@ -103,7 +103,7 @@ TEMPLATE_DIR = BASE_DIR / "templates"
 _BASE_IO_DIR = _user_dir  # per-session subdirs created after st.set_page_config
 
 st.set_page_config(
-    page_title="AdScreen Converter",
+    page_title="Video Converter",
     page_icon="🎬",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -491,7 +491,7 @@ _TABS = {"convert": "Convert to screens", "compress": "Compress files"}
 # A horizontal container (not columns) so it wraps cleanly on a phone.
 with st.container(horizontal=True, horizontal_alignment="distribute",
                   vertical_alignment="center", key="app_header"):
-    ui.app_header(BASE_DIR / "img" / "logo_header.png", "AdScreen Converter",
+    ui.app_header(BASE_DIR / "img" / "logo_header.png", "Video Converter",
                   "One master file → every screen format")
     ui.segmented("Task", list(_TABS), key="active_tab", default="convert",
                  format_func=_TABS.get, label_visibility="collapsed")
@@ -1718,4 +1718,4 @@ with st.expander("Help & diagnostics", icon=":material/help:"):
                          height=200, label_visibility="collapsed")
         except FileNotFoundError:
             st.caption("No log file yet.")
-ui.footer("Primedia Out of Home · AdScreen Converter")
+ui.footer("Primedia Out of Home · Video Converter")
