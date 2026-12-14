@@ -1,0 +1,18 @@
+{
+  "name": "RTV030 Isipingo Taxi Rank",
+  "network": "Outdoor",
+  "group": "Rank TV Network",
+  "order": 46,
+  "formats": [
+    [
+      1920,
+      1080
+    ]
+  ],
+  "slot_seconds": 30,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "rank tv network"
+  ]
+}

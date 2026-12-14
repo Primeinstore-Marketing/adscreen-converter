@@ -5,7 +5,7 @@ Single source of truth for colour, type, spacing, radius and the small set of
 reusable UI helpers the app renders with. Nothing in here knows about ffmpeg or
 templates — it is presentation only.
 
-Look: light, card-based, one brand accent (Primedia Malls blue). Each task is a
+Look: light, card-based, one brand accent (Primedia blue). Each task is a
 numbered card that turns green when it is done, so the user always knows what
 is left before they can export. Streamlit's own theme (.streamlit/config.toml)
 carries the same colours, so native widgets match without CSS overrides.
@@ -293,7 +293,7 @@ def app_header(logo: Path, title: str, subtitle: str) -> None:
     img = ""
     if logo.exists():
         b64 = base64.b64encode(logo.read_bytes()).decode()
-        img = (f'<img src="data:image/png;base64,{b64}" alt="Primedia Malls" />'
+        img = (f'<img src="data:image/png;base64,{b64}" alt="Primedia Out of Home" />'
                '<span class="ds-brand-divider"></span>')
     st.markdown(
         f'<div class="ds-brand">{img}<div>'

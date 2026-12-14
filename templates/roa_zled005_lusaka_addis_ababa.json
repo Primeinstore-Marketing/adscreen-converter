@@ -1,0 +1,18 @@
+{
+  "name": "ZLED005 Lusaka Addis Ababa",
+  "network": "Rest of Africa",
+  "group": "Zambia",
+  "order": 68,
+  "formats": [
+    [
+      960,
+      480
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "roa",
+    "zambia"
+  ]
+}

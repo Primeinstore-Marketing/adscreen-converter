@@ -1,0 +1,18 @@
+{
+  "name": "NLED007 Oshakati",
+  "network": "Rest of Africa",
+  "group": "Namibia",
+  "order": 59,
+  "formats": [
+    [
+      286,
+      242
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "roa",
+    "namibia"
+  ]
+}

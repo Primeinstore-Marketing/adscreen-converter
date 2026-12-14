@@ -103,7 +103,7 @@ TEMPLATE_DIR = BASE_DIR / "templates"
 _BASE_IO_DIR = _user_dir  # per-session subdirs created after st.set_page_config
 
 st.set_page_config(
-    page_title="AdScreen Converter",
+    page_title="Video Converter",
     page_icon="🎬",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -172,6 +172,16 @@ class Template:
     description: str = ""
     tags: list[str] = field(default_factory=list)
     safe_zones: list[dict] = field(default_factory=list)
+    # "Malls", "Outdoor" or "Rest of Africa"; mall files predate the field.
+    network: str = "Malls"
+    # Sub-group in the picker (e.g. "FDN Freeway Network", "Zambia"). Malls
+    # are grouped by name instead, so it is empty for them.
+    group: str = ""
+    slot_seconds: Optional[int] = None
+    # Position in the spec sheet, so Outdoor / ROA list in the sheet's order.
+    order: int = 0
+    # Screens that only take JPEG/PNG artwork (no animation).
+    static_only: bool = False
 
     @property
     def primary_resolution(self) -> str:
@@ -190,6 +200,11 @@ class Template:
             description=data.get("description", ""),
             tags=data.get("tags", []),
             safe_zones=data.get("safe_zones", []),
+            network=data.get("network", "Malls"),
+            group=data.get("group", ""),
+            slot_seconds=data.get("slot_seconds"),
+            order=int(data.get("order", 0)),
+            static_only=bool(data.get("static_only", False)),
         )
 
 
@@ -256,25 +271,15 @@ def export_format(
     dst: Path,
     width: int,
     height: int,
-    crop_x: int,
-    crop_y: int,
     crf: int = 18,
     preset: str = "slow",
-    resize_mode: str = "crop",
     max_duration: "int | None" = None,
-    scaled_w: int = 0,
-    scaled_h: int = 0,
 ) -> subprocess.CompletedProcess:
     """Export a video to the target resolution.
 
-    resize_mode:
-      "crop"    — scale up then crop (no distortion, may cut edges)
-      "stretch" — scale directly to exact dimensions (may squash/stretch)
-
-    crop_x / crop_y are in the coordinate space of the scaled frame
-    (scaled_w × scaled_h). The scale is given explicitly rather than left to
-    force_original_aspect_ratio, whose rounding differed from the planner's —
-    the crop origin then pointed at a frame of a different size.
+    Only ever a uniform resize. The caller must only send screens whose shape
+    matches the ad (see plan_exports): nothing is cropped, padded, stretched
+    or squashed here. A mismatched ad goes back to the client instead.
 
     max_duration:
       Hard cap in seconds. DOOH playout slots are fixed, so anything longer is
@@ -282,13 +287,7 @@ def export_format(
       them would alter the creative. Previously no cap existed at all and
       uploaded videos exported at their original length.
     """
-    if resize_mode == "stretch" or not (scaled_w and scaled_h):
-        vf = f"scale={width}:{height}:flags=lanczos,setsar=1"
-    else:
-        vf = (
-            f"scale={scaled_w}:{scaled_h}:flags=lanczos,"
-            f"crop={width}:{height}:{crop_x}:{crop_y},setsar=1"
-        )
+    vf = f"scale={width}:{height}:flags=lanczos,setsar=1"
     cmd = [_FFMPEG_BIN, "-y", "-i", str(src)]
     if max_duration:
         cmd += ["-t", str(max_duration)]
@@ -305,6 +304,22 @@ def export_format(
         str(dst),
     ]
     return _run(cmd)
+
+
+def export_still(src: Path, dst: Path, width: int, height: int) -> None:
+    """Resize a still (JPEG/PNG) as a whole for a static-only screen. Like
+    export_format, only ever a uniform resize of a shape-matched ad."""
+    cmd = [_FFMPEG_BIN, "-y", "-i", str(src),
+           "-vf", f"scale={width}:{height}:flags=lanczos,setsar=1",
+           "-frames:v", "1"]
+    if dst.suffix.lower() in (".jpg", ".jpeg"):
+        cmd += ["-q:v", "2"]
+    _run(cmd + [str(dst)])
+
+
+def _mime(path: Path) -> str:
+    return {".png": "image/png", ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg"}.get(path.suffix.lower(), "video/mp4")
 
 
 def _run(cmd: list, check: bool = True) -> subprocess.CompletedProcess:
@@ -334,51 +349,73 @@ def load_templates() -> dict[str, Template]:
 
 
 # ──────────────────────────────────────────────
-# CROP / EXPORT PLANNING
+# EXPORT PLANNING
 # ──────────────────────────────────────────────
+
+# How far an ad's shape may differ from a screen's and still be resized onto
+# it. 1% is below what the eye can see (a 1366×768 ad on a 1920×1080 screen is
+# 0.05% off); anything more would visibly squash or stretch the creative.
+RATIO_TOLERANCE = 0.01
+
 
 @dataclass
 class FormatPlan:
-    """Pre-computed export plan for one target resolution."""
+    """Export plan for one target resolution."""
     width: int
     height: int
-    crop_x: int = 0
-    crop_y: int = 0
     label: str = ""
-    scaled_w: int = 0
-    scaled_h: int = 0
+    fits: bool = True
+    static_only: bool = False
 
 
-def plan_exports(
-    template: Template,
-    video_w: int,
-    video_h: int,
-    importance_boxes: list = None,
-) -> list[FormatPlan]:
-    """Centre-crop plan, or smart-crop when importance_boxes are provided.
+def shapes_match(src_w: int, src_h: int, dst_w: int, dst_h: int) -> bool:
+    return abs((src_w / src_h) / (dst_w / dst_h) - 1) <= RATIO_TOLERANCE
 
-    Crop origins are in the scaled frame. The centre crop used to be computed
-    from the *source* size, so any target larger than or shaped differently
-    from the source came out off-centre (a 1920×1080 master cropped to
-    1080×1920 was cut 420px from the left instead of 1166px).
+
+def ratio_label(w: int, h: int) -> str:
+    """'16:9' for 1920×1080; falls back to a decimal for odd sizes."""
+    from math import gcd
+    g = gcd(w, h)
+    rw, rh = w // g, h // g
+    return f"{rw}:{rh}" if max(rw, rh) <= 64 else f"{w / h:.2f}:1"
+
+
+def plan_exports(template: Template, video_w: int, video_h: int) -> list[FormatPlan]:
+    """One plan per screen size, marking whether the ad's shape fits it.
+
+    Ads are never cropped, padded, stretched or squashed. A screen whose shape
+    differs from the ad's is marked fits=False: the creative has to go back to
+    the client for a version made at that size.
     """
-    from smart_crop import smart_crop_origin, _scaled_dims
     plans = []
     for fmt in template.formats:
         target_w, target_h = fmt[0], fmt[1]
         label = fmt[2] if len(fmt) > 2 else ""
-        scaled_w, scaled_h = _scaled_dims(video_w, video_h, target_w, target_h)
-        if importance_boxes:
-            crop_x, crop_y = smart_crop_origin(
-                video_w, video_h, target_w, target_h, importance_boxes
-            )
-        else:
-            crop_x = (scaled_w - target_w) // 2
-            crop_y = (scaled_h - target_h) // 2
-        plans.append(FormatPlan(width=target_w, height=target_h, crop_x=crop_x,
-                                crop_y=crop_y, label=label,
-                                scaled_w=scaled_w, scaled_h=scaled_h))
+        plans.append(FormatPlan(width=target_w, height=target_h, label=label,
+                                fits=shapes_match(video_w, video_h, target_w, target_h),
+                                static_only=template.static_only))
     return plans
+
+
+@st.cache_data(show_spinner=False, max_entries=512)
+def screen_preview(thumb: str, _mtime: float, width: int, height: int,
+                   max_side: int = 360) -> Optional[bytes]:
+    """JPEG of the ad resized to one screen — the whole frame, uniformly.
+    _mtime only busts the cache when the thumbnail is regenerated."""
+    try:
+        from PIL import Image
+        import io
+        with Image.open(thumb) as img:
+            img = img.convert("RGB")
+            k = max_side / max(width, height)
+            img = img.resize((max(1, round(width * k)), max(1, round(height * k))),
+                             Image.LANCZOS)
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=85)
+            return buf.getvalue()
+    except Exception as exc:
+        log.warning("screen_preview failed for %s: %s", thumb, exc)
+        return None
 
 
 def _keep_name(text: str) -> str:
@@ -419,17 +456,6 @@ def zip_outputs(files: list[Path], output_dir: Path, root: Optional[Path] = None
 # UI  ─  SHARED
 # ──────────────────────────────────────────────
 
-@st.cache_data(ttl=300)
-def _detection_tier() -> str:
-    # Smart crop's capability depends on what is actually installed; report the
-    # tier that will really be used rather than promising YOLO unconditionally.
-    try:
-        import ultralytics  # noqa: F401
-        return "object detection (YOLOv8)"
-    except Exception:
-        return "edge & saliency detection (OpenCV)"
-
-
 def _bind(key: str) -> dict:
     """Widget kwargs that keep a setting under `key` across tab switches.
 
@@ -465,8 +491,8 @@ _TABS = {"convert": "Convert to screens", "compress": "Compress files"}
 # A horizontal container (not columns) so it wraps cleanly on a phone.
 with st.container(horizontal=True, horizontal_alignment="distribute",
                   vertical_alignment="center", key="app_header"):
-    ui.app_header(BASE_DIR / "img" / "logo_header.png", "AdScreen Converter",
-                  "One master file → every mall screen format")
+    ui.app_header(BASE_DIR / "img" / "logo_header.png", "Video Converter",
+                  "One master file → every screen format")
     ui.segmented("Task", list(_TABS), key="active_tab", default="convert",
                  format_func=_TABS.get, label_visibility="collapsed")
 
@@ -888,27 +914,30 @@ if st.session_state.active_tab == "compress":
 # CONVERT
 # ══════════════════════════════════════════════
 
-_DURATIONS = {10: "10 sec", 15: "15 sec", "custom": "Custom"}
-_FITS = {"crop": "Fill & crop", "stretch": "Stretch"}
-_FIT_HINT = {
-    "crop":    "Fills every screen edge to edge. Some edges are trimmed on screens "
-               "with a different shape — nothing is ever squashed.",
-    "stretch": "Nothing is trimmed, but the ad is squashed or stretched on screens "
-               "with a different shape.",
+_DURATIONS = {10: "10 sec", 15: "15 sec", 30: "30 sec", "custom": "Custom"}
+_NETWORKS = ["Malls", "Outdoor", "Rest of Africa"]
+_NET_ALL = {"Malls": "All malls", "Outdoor": "All outdoor networks",
+            "Rest of Africa": "All countries"}
+_NET_GROUP = {"Malls": "Mall", "Outdoor": "Network", "Rest of Africa": "Country"}
+_NET_GROUP_PLURAL = {"Malls": "malls", "Outdoor": "networks",
+                     "Rest of Africa": "countries"}
+_NET_SEARCH = {
+    "Malls": "Search or pick screens — type a mall, screen or size…",
+    "Outdoor": "Search or pick sites — type a site code (UDN003, RTV015), place or size…",
+    "Rest of Africa": "Search or pick screens — type a country, city, code or size…",
 }
 _SETTING_DEFAULTS = {
-    "set_duration": 10, "set_custom_secs": 20, "set_fit": "crop",
-    "set_smart": True, "set_crf": 18, "set_preset": "slow",
+    "set_duration": 10, "set_custom_secs": 20,
+    "set_crf": 18, "set_preset": "slow",
 }
 
 
-def _load_master(name: str, _payload: bytes, slot_duration: int,
-                 use_smart_crop: bool) -> Optional[dict]:
+def _load_master(name: str, _payload: bytes, slot_duration: int) -> Optional[dict]:
     """Write the upload to disk, convert stills, probe and analyse it.
 
     Streamlit re-runs this whole script on every widget interaction. Without a
     guard, each click re-wrote the upload to disk, re-encoded stills to video,
-    re-probed metadata and re-ran crop analysis — several seconds of ffmpeg per
+    and re-probed metadata — several seconds of ffmpeg per
     click. Everything here is therefore keyed on a hash of the file's contents.
     Returns None (after showing the reason) if the file can't be used.
     """
@@ -919,7 +948,7 @@ def _load_master(name: str, _payload: bytes, slot_duration: int,
 
     if st.session_state.get("source_sig") != _sig:
         # A new master invalidates everything derived from the old one —
-        # thumbnails, crop analysis and the previous export results.
+        # thumbnails and the previous export results.
         for _dir in (INPUT_DIR, PREVIEW_DIR):
             for _old in _dir.iterdir():
                 try:
@@ -959,28 +988,10 @@ def _load_master(name: str, _payload: bytes, slot_duration: int,
     if not thumb_path.exists():
         generate_thumbnail(input_path, thumb_path)
 
-    importance_boxes: list[tuple[int, int, int, int]] = []
-    if use_smart_crop:
-        if "importance_boxes" in st.session_state:
-            importance_boxes = st.session_state.importance_boxes
-        else:
-            with st.spinner("Finding the important parts of your ad…"):
-                try:
-                    from smart_crop import extract_keyframes, detect_importance_regions, draw_detections
-                    frames = extract_keyframes(input_path)
-                    importance_boxes = detect_importance_regions(frames)
-                    if importance_boxes and thumb_path.exists():
-                        draw_detections(thumb_path, importance_boxes,
-                                        PREVIEW_DIR / "thumb_overlay.jpg")
-                    st.session_state.importance_boxes = importance_boxes
-                except Exception as exc:
-                    st.warning(f"Smart crop isn't available for this file, so it will "
-                               f"be centre-cropped. ({exc})")
-
     return {
         "name": name, "ext": file_ext, "path": input_path,
         "w": video_w, "h": video_h, "duration": duration,
-        "thumb": thumb_path, "boxes": importance_boxes,
+        "thumb": thumb_path,
     }
 
 
@@ -1020,8 +1031,6 @@ if st.session_state.active_tab == "convert":
     slot_duration   = (int(st.session_state.set_custom_secs)
                        if st.session_state.set_duration == "custom"
                        else int(st.session_state.set_duration))
-    resize_mode_key = st.session_state.set_fit
-    use_smart_crop  = bool(st.session_state.set_smart) and resize_mode_key == "crop"
     crf             = int(st.session_state.set_crf)
     preset          = st.session_state.set_preset
 
@@ -1050,44 +1059,59 @@ if st.session_state.active_tab == "convert":
         )
         if uploaded:
             st.session_state.source_name = uploaded.name
-            source = _load_master(uploaded.name, uploaded.getvalue(),
-                                  slot_duration, use_smart_crop)
+            source = _load_master(uploaded.name, uploaded.getvalue(), slot_duration)
         elif st.session_state.get("source_name"):
             _kept = INPUT_DIR / st.session_state.source_name
             if _kept.exists():
                 st.caption(f"Using **{_kept.name}** from earlier. Drop a new file "
                            "above to replace it.")
-                source = _load_master(_kept.name, _kept.read_bytes(),
-                                      slot_duration, use_smart_crop)
+                source = _load_master(_kept.name, _kept.read_bytes(), slot_duration)
             else:
                 st.session_state.pop("source_name", None)
+
+        # A clip made for a 10, 15 or 30s slot sets the ad length itself, once
+        # per file. The default 10s used to cut every 15s ad short unless the
+        # user remembered to change it in step 3.
+        if (source and source["ext"] not in (".jpg", ".jpeg", ".png")
+                and source["duration"]):
+            _tag = f"{source['name']}|{source['duration']:.2f}"
+            if st.session_state.get("_len_matched") != _tag:
+                st.session_state._len_matched = _tag
+                _match = next((d for d in (10, 15, 30)
+                               if abs(source["duration"] - d) <= 0.5), None)
+                if _match and _match != slot_duration:
+                    st.session_state.set_duration = _match
+                    st.session_state._len_note = (f"Ad length set to **{_match}s** "
+                                                  "to match this clip.")
+                    st.rerun()
 
         if source:
             _pa, _pb = st.columns([1, 1.3], gap="medium")
             with _pa:
-                _overlay = PREVIEW_DIR / "thumb_overlay.jpg"
-                if use_smart_crop and source["boxes"] and _overlay.exists():
-                    st.image(str(_overlay), use_container_width=True,
-                             caption="Highlighted areas are kept in shot")
+                # Show the ad itself — the original image, or the video
+                # playing — not just one frame of it.
+                _is_still = source["ext"] in (".jpg", ".jpeg", ".png")
+                _orig = INPUT_DIR / source["name"]
+                if _is_still and _orig.exists():
+                    st.image(str(_orig), use_container_width=True)
+                elif source["path"].exists():
+                    st.video(str(source["path"]), muted=True)
                 elif source["thumb"].exists():
                     st.image(str(source["thumb"]), use_container_width=True)
             with _pb:
                 _dur = source["duration"]
                 _len = (f"{_dur:.1f}s → {min(_dur, slot_duration):.0f}s"
                         if _dur else "—")
-                if not use_smart_crop:
-                    _smart = "Off"
-                elif source["boxes"]:
-                    _smart = f"{len(source['boxes'])} area(s) found"
-                else:
-                    _smart = "Centre crop"
                 ui.facts([
                     ("Size", f"{source['w']}×{source['h']}"),
                     ("Length", _len),
                     ("Type", "Still image" if source["ext"] in (".jpg", ".jpeg", ".png")
                              else "Video"),
-                    ("Smart crop", _smart),
+                    ("Shape", ratio_label(source["w"], source["h"])),
                 ])
+                if st.session_state.get("_len_note"):
+                    st.success(st.session_state.pop("_len_note"),
+                               icon=":material/timer:")
                 # Say plainly what the slot length does to this specific file,
                 # before the user spends time on an export.
                 if _dur and _dur > slot_duration + 0.05:
@@ -1111,12 +1135,21 @@ if st.session_state.active_tab == "convert":
     with ui.card("screens"):
         _hdr2 = st.empty()
 
-        # Venue grouping is derived from the template name ("Menlyn Sky",
-        # "Monte Casino Piazza") — tags can't carry it, as most are just
-        # "malls". The group label is the longest run of shared leading words.
+        # Network first (Malls / Outdoor / Rest of Africa), then a group
+        # within it. Selections in one network survive switching to another.
+        _networks = [n for n in _NETWORKS if any(t.network == n for t in templates.values())]
+        _net = ui.segmented("Network", _networks, key="tmpl_network",
+                            default=_networks[0], label_visibility="collapsed")
+        _net_keys = sorted((k for k in all_keys if templates[k].network == _net),
+                           key=lambda k: (templates[k].order, k))
+
+        # Outdoor and ROA files name their group (network or country). Mall
+        # grouping is derived from the template name ("Menlyn Sky", "Monte
+        # Casino Piazza") — the label is the longest run of shared leading words.
         _groups: dict[str, list[str]] = {}
-        for _k in all_keys:
-            _groups.setdefault(templates[_k].name.split()[0], []).append(_k)
+        for _k in _net_keys:
+            _groups.setdefault(templates[_k].group or templates[_k].name.split()[0],
+                               []).append(_k)
 
         def _group_label(keys: list[str]) -> str:
             words = [templates[k].name.split() for k in keys]
@@ -1128,49 +1161,115 @@ if st.session_state.active_tab == "convert":
                     break
             return (" ".join(shared)).rstrip(" -—·") or templates[keys[0]].name
 
-        _labelled = sorted(
-            ((_group_label(ks), ks) for ks in _groups.values()),
-            key=lambda pair: (-len(pair[1]), pair[0]),
-        )
+        if _net == "Malls":
+            _labelled = sorted(
+                ((_group_label(ks), ks) for ks in _groups.values()),
+                key=lambda pair: (-len(pair[1]), pair[0]),
+            )
+        else:  # keep the spec sheet's order of networks / countries
+            _labelled = list(_groups.items())
+
+        # With an ad loaded, every screen says up front whether the ad can go
+        # on it. Users used to pick screens blind and only learn in step 4
+        # that most had to go back to the client.
+        _is_still = bool(source and source["ext"] in (".jpg", ".jpeg", ".png"))
+
+        def _fit(key: str) -> Optional[str]:
+            """None without an ad; else "fits", "shape" or "still"."""
+            if not source:
+                return None
+            t = templates[key]
+            if not all(shapes_match(source["w"], source["h"], f[0], f[1])
+                       for f in t.formats):
+                return "shape"
+            if t.static_only and not _is_still:
+                return "still"
+            return "fits"
+
+        _FIT_MARK = {"fits": "✓ fits", "shape": "✗ wrong shape",
+                     "still": "✗ static only"}
 
         def _option_label(key: str) -> str:
             t = templates[key]
             detail = (f"{len(t.formats)} formats" if len(t.formats) > 1
                       else t.primary_resolution)
-            return f"{t.name}  ·  {detail}"
+            fit = _fit(key)
+            extra = [x for x in (t.description if t.network != "Malls" else "",
+                                 "static only" if t.static_only and fit != "still" else "")
+                     if x]
+            mark = f"{_FIT_MARK[fit]}  ·  " if fit else ""
+            return mark + f"{t.name}  ·  {detail}" + "".join(f"  ·  {x}" for x in extra)
 
         # Narrow by venue first, then pick screens; the multiselect itself
         # accepts typing, so searching by mall, screen or size still works.
         c_venue, c_all = st.columns([3, 1], vertical_alignment="bottom")
         with c_venue:
+            _all_label = _NET_ALL[_net]
             _venue_pick = st.selectbox(
-                "Mall",
-                ["All malls"] + [f"{lbl}  ({len(ks)})" for lbl, ks in _labelled],
-                key="tmpl_venue",
+                _NET_GROUP[_net],
+                [_all_label] + [f"{lbl}  ({len(ks)})" for lbl, ks in _labelled],
+                key=f"tmpl_venue_{_net}",
             )
         _venue_name = _venue_pick.split("  (")[0]
         _option_keys = ([k for lbl, ks in _labelled if lbl == _venue_name for k in ks]
-                        if _venue_pick != "All malls" else all_keys)
+                        if _venue_pick != _all_label
+                        else [k for _, ks in _labelled for k in ks])
+        # With an ad loaded the bulk button adds only the screens it fits —
+        # adding ones it can't go on would just fill the return list.
+        _fitting = [k for k in _option_keys if _fit(k) == "fits"]
+        _bulk = _fitting if source else (_option_keys if _venue_pick != _all_label else [])
         with c_all:
-            if _venue_pick != "All malls":
-                if st.button(f"Add all {len(_option_keys)}", use_container_width=True,
-                             key="add_all_venue", icon=":material/done_all:"):
-                    for k in _option_keys:
+            if _bulk:
+                if st.button(f"Add {len(_bulk)} that fit" if source else f"Add all {len(_bulk)}",
+                             use_container_width=True, key="add_all_venue",
+                             icon=":material/done_all:"):
+                    for k in _bulk:
                         if k not in st.session_state.selected_keys:
                             st.session_state.selected_keys.append(k)
                     st.rerun()
 
         # Selections made under a different mall filter must survive the
         # switch, so they are held aside and merged back after the widget.
+        # The widget gets a fixed key and is fed through session state, not
+        # `default=`: a changing default gives it a new identity each pick,
+        # which rebuilds it and snaps the dropdown shut after every click.
         _held = [k for k in st.session_state.selected_keys if k not in _option_keys]
-        _picked = st.multiselect(
+        _ms_key = f"ms_{_net}_{_venue_pick}"
+
+        def _on_pick(held=_held, key=_ms_key) -> None:
+            st.session_state.selected_keys = held + list(st.session_state[key])
+
+        st.session_state[_ms_key] = [k for k in st.session_state.selected_keys
+                                     if k in _option_keys]
+        st.multiselect(
             "Screens",
             options=_option_keys,
-            default=[k for k in st.session_state.selected_keys if k in _option_keys],
+            key=_ms_key,
+            on_change=_on_pick,
             format_func=_option_label,
-            placeholder="Search or pick screens — type a mall, screen or size…",
+            placeholder=_NET_SEARCH[_net],
         )
-        st.session_state.selected_keys = _held + _picked
+
+        if source:
+            _ad_shape = (f"{source['w']}×{source['h']} "
+                         f"({ratio_label(source['w'], source['h'])}) "
+                         f"{'image' if _is_still else 'video'}")
+            st.caption(f"**{len(_fitting)} of {len(_option_keys)}** screens here can "
+                       f"take this {_ad_shape}." if _fitting else
+                       f"None of the screens here can take this {_ad_shape}.")
+
+        # Picks outside the current filter (another network, or another mall
+        # in this one) aren't shown in the box above; list them so they can't
+        # be forgotten — they will still be exported.
+        _elsewhere: dict[str, list[str]] = {}
+        for k in _held:
+            if k in templates:
+                _where = (templates[k].network if templates[k].network != _net
+                          else f"other {_NET_GROUP_PLURAL[_net]}")
+                _elsewhere.setdefault(_where, []).append(templates[k].name)
+        for _n, _names in _elsewhere.items():
+            st.caption(f"Also selected in **{_n}**: " + ", ".join(_names[:6])
+                       + (f" and {len(_names) - 6} more" if len(_names) > 6 else ""))
 
         # ── Optional: custom sizes & After Effects ────
         _RATIOS = {
@@ -1325,8 +1424,13 @@ if st.session_state.active_tab == "convert":
             _sum_a, _sum_b = st.columns([5, 1], vertical_alignment="center")
             with _sum_a:
                 _n_files = sum(len(templates[k].formats) for k in selected_keys)
+                _per_net = {n: c for n in _NETWORKS
+                            if (c := sum(templates[k].network == n for k in selected_keys))}
+                # Picks can span networks; say where they are when they do.
+                _split = ([ui.badge(f"{n}: {c}", "neutral") for n, c in _per_net.items()]
+                          if len(_per_net) > 1 else [])
                 ui.badges(ui.badge(f"{len(selected_keys)} screen(s) selected", "info"),
-                          ui.badge(f"{_n_files} file(s)", "neutral"))
+                          ui.badge(f"{_n_files} file(s)", "neutral"), *_split)
             with _sum_b:
                 if st.button("Clear all", key="clear_all_tmpl", type="tertiary",
                              use_container_width=True):
@@ -1335,8 +1439,8 @@ if st.session_state.active_tab == "convert":
 
         with _hdr2.container():
             ui.step_header(2, "Choose screens",
-                           f"{len(all_keys)} screens across {len(_labelled)} malls. "
-                           "Pick a mall, or just start typing.",
+                           f"{len(_net_keys)} {_net} screens across {len(_labelled)} "
+                           f"{_NET_GROUP_PLURAL[_net]}. Pick one, or just start typing.",
                            done=has_screens)
 
     # ════════════════════════════════════
@@ -1344,7 +1448,8 @@ if st.session_state.active_tab == "convert":
     # ════════════════════════════════════
     with ui.card("settings"):
         ui.step_header(3, "Check the settings",
-                       "The defaults suit most ads.", done=True)
+                       "The defaults suit most ads.",
+                       done=source is not None and has_screens)
         _s1, _s2 = st.columns(2, gap="medium")
         with _s1:
             _d = ui.segmented("Ad length", list(_DURATIONS), key="set_duration",
@@ -1355,18 +1460,28 @@ if st.session_state.active_tab == "convert":
             if _d == "custom":
                 st.number_input("Seconds", min_value=1, max_value=300, step=1,
                                 **_bind("set_custom_secs"))
+            # Outdoor / ROA screens state their slot (Rank TV 30s, Nigeria
+            # 10s); flag any chosen screen whose slot differs from this length.
+            _slots: dict[int, list[str]] = {}
+            for _t in selected_templates:
+                if _t.slot_seconds and _t.slot_seconds != slot_duration:
+                    _slots.setdefault(_t.slot_seconds, []).append(_t.group or _t.name)
+            for _secs, _who in sorted(_slots.items()):
+                _who = sorted(set(_who))
+                st.info(f"{', '.join(_who[:3])}{' and others' if len(_who) > 3 else ''} "
+                        f"play{'s' if len(_who) == 1 else ''} **{_secs}s** slots, "
+                        f"but the ad length is {slot_duration}s.",
+                        icon=":material/timer:")
+                if _secs in _DURATIONS and st.button(
+                        f"Use {_secs}s", key=f"use_slot_{_secs}", type="tertiary",
+                        icon=":material/timer:"):
+                    st.session_state.set_duration = _secs
+                    st.rerun()
         with _s2:
-            _f = ui.segmented("Fit to each screen", list(_FITS), key="set_fit",
-                              default="crop", format_func=_FITS.get)
-            st.caption(_FIT_HINT[_f])
-
-        st.toggle(
-            "Smart crop — keep faces, products and text in shot",
-            disabled=_f != "crop",
-            help=f"Finds the busiest part of the frame using {_detection_tier()} "
-                 "and moves the crop so it stays visible. Only applies to Fill & crop.",
-            **_bind("set_smart"),
-        )
+            st.caption("**Fit to each screen**  \nThe ad is only ever resized "
+                       "as a whole — never cropped, padded, stretched or squashed. "
+                       "Screens with a different shape are listed in step 4 so "
+                       "the ad can be returned to the client for that size.")
 
         with st.expander("Advanced encoding", icon=":material/tune:"):
             st.slider("Quality (CRF — lower is better)", 12, 28,
@@ -1391,27 +1506,42 @@ if st.session_state.active_tab == "convert":
     # templates (e.g. "Boardwalk_600x720" from both Boardwalk and Portrait
     # Screens). Identical name + size is the identical file, so those are
     # exported once.
+    #
+    # Screens whose shape differs from the ad's are never exported: the ad
+    # would have to be cropped, padded or distorted. They are collected in
+    # returned_jobs so the creative can go back to the client for that size.
+    #
+    # Static-only screens (no animation) get the still itself, resized, in its
+    # own format; a video can't go on them, so it is returned too.
     all_export_jobs: list[tuple[Template, FormatPlan, str]] = []
+    returned_jobs:   list[tuple[Template, FormatPlan, str]] = []   # wrong shape
+    static_jobs:     list[tuple[Template, FormatPlan, str]] = []   # needs a still
     _source_stem = _keep_name(Path(source["name"]).stem) if source else ""
+    _src_is_still = bool(source and source["ext"] in (".jpg", ".jpeg", ".png"))
     if source:
         _seen_names: set[str] = set()
         for tmpl in effective_templates:
-            for plan in plan_exports(tmpl, source["w"], source["h"],
-                                     importance_boxes=source["boxes"] or None):
+            for plan in plan_exports(tmpl, source["w"], source["h"]):
                 # "Summer Sale_Boardwalk_600x720.mp4"
                 _stem = _safe_name(plan.label or tmpl.name)
-                _fname = f"{_source_stem}_{_stem}_{plan.width}x{plan.height}.mp4"
+                _ext = source["ext"] if plan.static_only and _src_is_still else ".mp4"
+                _fname = f"{_source_stem}_{_stem}_{plan.width}x{plan.height}{_ext}"
                 if _fname in _seen_names:
                     continue
                 _seen_names.add(_fname)
-                all_export_jobs.append((tmpl, plan, _fname))
+                if not plan.fits:
+                    returned_jobs.append((tmpl, plan, _fname))
+                elif plan.static_only and not _src_is_still:
+                    static_jobs.append((tmpl, plan, _fname))
+                else:
+                    all_export_jobs.append((tmpl, plan, _fname))
 
     # Results are only valid for the exact source + jobs + settings that made
     # them; any change hides the stale results until the next export.
     _export_sig = hashlib.sha256(json.dumps([
         st.session_state.get("source_sig"),
-        [(f, p.width, p.height, p.crop_x, p.crop_y) for _, p, f in all_export_jobs],
-        crf, preset, resize_mode_key, slot_duration,
+        [(f, p.width, p.height) for _, p, f in all_export_jobs],
+        crf, preset, slot_duration,
     ]).encode()).hexdigest()[:16]
 
     _ready = bool(source and all_export_jobs)
@@ -1425,8 +1555,52 @@ if st.session_state.active_tab == "convert":
             ("Ad uploaded", source is not None),
             ("Screens chosen", has_screens),
             (f"{_DURATIONS.get(st.session_state.set_duration, f'{slot_duration} sec')}"
-             f" · {_FITS[resize_mode_key]}", True),
+             " · resized as a whole, never cropped or distorted", True),
         ])
+
+        # Screens the ad doesn't fit: say so plainly, with what to ask for.
+        if source and returned_jobs:
+            _ad_ratio = ratio_label(source["w"], source["h"])
+            _sizes: dict[tuple[int, int], list[str]] = {}
+            for _tmpl, _plan, _ in returned_jobs:
+                _sizes.setdefault((_plan.width, _plan.height), []).append(
+                    _plan.label or _tmpl.name)
+            st.error(
+                f"**Return to client — {len(returned_jobs)} screen(s) don't match "
+                f"this ad's shape ({source['w']}×{source['h']}, {_ad_ratio}).** "
+                "They won't be exported: the ad would have to be cropped, "
+                "stretched or squashed. Ask for a version made at these sizes:\n\n"
+                + "\n".join(f"- **{w}×{h}** ({ratio_label(w, h)}) — {', '.join(names)}"
+                            for (w, h), names in sorted(_sizes.items())),
+                icon=":material/assignment_return:",
+            )
+
+        if source and static_jobs:
+            st.error(
+                f"**Return to client — {len(static_jobs)} screen(s) take static "
+                "artwork only (JPEG or PNG, no animation).** This ad is a video, so "
+                "they won't be exported. Ask for a still at these sizes:\n\n"
+                + "\n".join(f"- **{_p.width}×{_p.height}** — {_p.label or _t.name}"
+                            for _t, _p, _ in static_jobs),
+                icon=":material/assignment_return:",
+            )
+
+        # A ready-to-send note for the client, with a copy button.
+        if source and (returned_jobs or static_jobs):
+            _lines = [f"Hi,\n\nThank you for the artwork \"{source['name']}\" "
+                      f"({source['w']}x{source['h']}). It can't be used as supplied on "
+                      "the screens below — their size or format is different, and we "
+                      "never crop, stretch or squash artwork. Please supply artwork "
+                      "made at these sizes:\n"]
+            _lines += [f"- {_p.width}x{_p.height} px — {_p.label or _t.name}"
+                       for _t, _p, _ in returned_jobs]
+            _lines += [f"- {_p.width}x{_p.height} px, static JPEG or PNG only (no "
+                       f"animation) — {_p.label or _t.name}" for _t, _p, _ in static_jobs]
+            _lines += ["\nThank you."]
+            with st.expander("Message for the client", icon=":material/mail:"):
+                st.caption("Copy with the button at the top-right of the box.")
+                st.code("\n".join(_lines), language=None, wrap_lines=True)
+
         with ui.cta("export"):
             _export_clicked = st.button(
                 f"Export {len(all_export_jobs)} file(s)" if _ready else "Export",
@@ -1438,7 +1612,29 @@ if st.session_state.active_tab == "convert":
                                         ("choose at least one screen", has_screens))
                         if not ok]
             st.caption(("To export, " + " and ".join(_missing) + ".") if _missing
+                       else "None of the chosen screens can take this ad, "
+                            "so there is nothing to export." if returned_jobs or static_jobs
                        else "Nothing to export yet.")
+
+        # What each screen will actually show, before anything is encoded.
+        if _ready and source["thumb"].exists():
+            _n = len(all_export_jobs)
+            with st.expander(f"Preview on {_n} screen(s)", icon=":material/visibility:",
+                             expanded=_n <= 8):
+                st.caption("A still from your ad on each screen — the whole frame, "
+                           "resized only.")
+                _thumb_s, _thumb_m = str(source["thumb"]), source["thumb"].stat().st_mtime
+                _cols = st.columns(4)
+                for _i, (_tmpl, _plan, _fname) in enumerate(all_export_jobs):
+                    _jpg = screen_preview(_thumb_s, _thumb_m, _plan.width, _plan.height)
+                    with _cols[_i % 4]:
+                        if _jpg:
+                            st.image(_jpg, use_container_width=True)
+                        _title = _plan.label or _tmpl.name
+                        _where = f"{_tmpl.name} · " if _tmpl.name != _title else ""
+                        st.markdown(f"**{_title}**  \n<small>{_where}"
+                                    f"{_plan.width}×{_plan.height}</small>",
+                                    unsafe_allow_html=True)
 
         # st.button() is only True on the rerun right after its click, and a
         # download click also reruns. Results therefore live in session_state
@@ -1446,7 +1642,7 @@ if st.session_state.active_tab == "convert":
         if _export_clicked:
             for _dir in (OUTPUT_DIR, PREVIEW_DIR):
                 for _old in _dir.iterdir():
-                    if _dir is PREVIEW_DIR and _old.name in ("thumb.jpg", "thumb_overlay.jpg"):
+                    if _dir is PREVIEW_DIR and _old.name == "thumb.jpg":
                         continue
                     try:
                         _old.unlink()
@@ -1462,19 +1658,21 @@ if st.session_state.active_tab == "convert":
                     text=f"Exporting {tmpl.name} — {plan.width}×{plan.height}  ({i + 1} of {total})",
                 )
                 try:
+                    if out.suffix != ".mp4":
+                        # Static-only screen: the original still, resized.
+                        export_still(INPUT_DIR / source["name"], out,
+                                     plan.width, plan.height)
+                        output_files.append(out)
+                        log.info("Exported %s", out.name)
+                        continue
                     export_format(
                         src=source["path"],
                         dst=out,
                         width=plan.width,
                         height=plan.height,
-                        crop_x=plan.crop_x,
-                        crop_y=plan.crop_y,
                         crf=crf,
                         preset=preset,
-                        resize_mode=resize_mode_key,
                         max_duration=slot_duration,
-                        scaled_w=plan.scaled_w,
-                        scaled_h=plan.scaled_h,
                     )
                     output_files.append(out)
                     log.info("Exported %s", out.name)
@@ -1532,7 +1730,7 @@ if st.session_state.active_tab == "convert":
                         st.download_button(
                             label=f"Download {_only.name}",
                             data=_only.read_bytes(), file_name=_only.name,
-                            mime="video/mp4", type="primary",
+                            mime=_mime(_only), type="primary",
                             icon=":material/download:",
                             use_container_width=True, key="dl_0",
                         )
@@ -1543,9 +1741,12 @@ if st.session_state.active_tab == "convert":
                                      expanded=len(output_files) <= 6):
                         _tiles = st.columns(3)
                         for idx, out_file in enumerate(output_files):
-                            thumb = PREVIEW_DIR / f"thumb_{out_file.stem}.jpg"
-                            if not thumb.exists():
-                                generate_thumbnail(out_file, thumb)
+                            if out_file.suffix != ".mp4":
+                                thumb = out_file
+                            else:
+                                thumb = PREVIEW_DIR / f"thumb_{out_file.stem}.jpg"
+                                if not thumb.exists():
+                                    generate_thumbnail(out_file, thumb)
                             _rest = out_file.stem[len(_source_stem) + 1:] or out_file.stem
                             _screen, _, _size = _rest.rpartition("_")
                             _size = _size.replace("x", "×")
@@ -1560,7 +1761,7 @@ if st.session_state.active_tab == "convert":
                                     label="Download",
                                     data=out_file.read_bytes(),
                                     file_name=out_file.name,
-                                    mime="video/mp4",
+                                    mime=_mime(out_file),
                                     key=f"dl_{idx}",
                                     icon=":material/download:",
                                     use_container_width=True,
@@ -1600,7 +1801,8 @@ if st.session_state.active_tab == "convert":
 st.write("")
 with st.expander("Help & diagnostics", icon=":material/help:"):
     st.markdown(
-        "**Convert** — upload one ad, pick the mall screens, and export a correctly "
+        "**Convert** — upload one ad, pick the mall, outdoor or Rest of Africa screens, "
+        "and export a correctly "
         "sized file for each.  \n"
         "**Compress** — shrink finished files without changing their size on screen."
     )
@@ -1608,11 +1810,10 @@ with st.expander("Help & diagnostics", icon=":material/help:"):
         st.caption(f"FFmpeg ready — `{_FFMPEG_BIN}`")
     else:
         st.error(f"FFmpeg not found (tried `{_FFMPEG_BIN}`). Exports will fail.")
-    st.caption(f"Smart crop uses {_detection_tier()}.")
     if st.button("Show recent log", key="show_log"):
         try:
             st.text_area("Recent log output", _log_path.read_text()[-3000:],
                          height=200, label_visibility="collapsed")
         except FileNotFoundError:
             st.caption("No log file yet.")
-ui.footer("Primedia Malls · AdScreen Converter")
+ui.footer("Primedia Out of Home · Video Converter")

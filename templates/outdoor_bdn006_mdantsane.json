@@ -1,0 +1,19 @@
+{
+  "name": "BDN006 Mdantsane",
+  "network": "Outdoor",
+  "group": "Bhamuza Digital Network",
+  "order": 50,
+  "formats": [
+    [
+      1140,
+      360
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "bhamuza digital network"
+  ],
+  "description": "Eastern Cape"
+}

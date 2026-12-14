@@ -1,0 +1,18 @@
+{
+  "name": "NLED011 Mandume Ndemufayo",
+  "network": "Rest of Africa",
+  "group": "Namibia",
+  "order": 62,
+  "formats": [
+    [
+      1120,
+      300
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "roa",
+    "namibia"
+  ]
+}

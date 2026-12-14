@@ -1,0 +1,18 @@
+{
+  "name": "UDN001 Anamorphic",
+  "network": "Outdoor",
+  "group": "UDN Network",
+  "order": 1,
+  "formats": [
+    [
+      3051,
+      624
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "udn network"
+  ]
+}

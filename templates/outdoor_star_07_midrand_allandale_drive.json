@@ -1,0 +1,18 @@
+{
+  "name": "STAR 07 Midrand (Allandale Drive)",
+  "network": "Outdoor",
+  "group": "12 Star",
+  "order": 51,
+  "formats": [
+    [
+      1792,
+      480
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "12 star"
+  ]
+}

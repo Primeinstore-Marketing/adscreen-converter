@@ -1,0 +1,18 @@
+{
+  "name": "STAR 01B Lonehill (Witkoppen & Main)",
+  "network": "Outdoor",
+  "group": "12 Star",
+  "order": 52,
+  "formats": [
+    [
+      1792,
+      480
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "12 star"
+  ]
+}

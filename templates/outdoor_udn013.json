@@ -1,0 +1,19 @@
+{
+  "name": "UDN013",
+  "network": "Outdoor",
+  "group": "UDN Network",
+  "order": 9,
+  "formats": [
+    [
+      1008,
+      496
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "outdoor",
+    "udn network"
+  ],
+  "description": "KZN — King Shaka Airport"
+}

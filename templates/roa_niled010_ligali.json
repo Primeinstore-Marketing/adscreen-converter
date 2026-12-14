@@ -1,0 +1,18 @@
+{
+  "name": "NILED010 Ligali",
+  "network": "Rest of Africa",
+  "group": "Nigeria",
+  "order": 65,
+  "formats": [
+    [
+      1152,
+      288
+    ]
+  ],
+  "slot_seconds": 10,
+  "static_only": false,
+  "tags": [
+    "roa",
+    "nigeria"
+  ]
+}

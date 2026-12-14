@@ -1,0 +1,18 @@
+{
+  "name": "ZLED001, ZLED003, ZLED004 Lusaka",
+  "network": "Rest of Africa",
+  "group": "Zambia",
+  "order": 66,
+  "formats": [
+    [
+      462,
+      264
+    ]
+  ],
+  "slot_seconds": 15,
+  "static_only": false,
+  "tags": [
+    "roa",
+    "zambia"
+  ]
+}
