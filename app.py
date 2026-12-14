@@ -1230,15 +1230,25 @@ if st.session_state.active_tab == "convert":
 
         # Selections made under a different mall filter must survive the
         # switch, so they are held aside and merged back after the widget.
+        # The widget gets a fixed key and is fed through session state, not
+        # `default=`: a changing default gives it a new identity each pick,
+        # which rebuilds it and snaps the dropdown shut after every click.
         _held = [k for k in st.session_state.selected_keys if k not in _option_keys]
-        _picked = st.multiselect(
+        _ms_key = f"ms_{_net}_{_venue_pick}"
+
+        def _on_pick(held=_held, key=_ms_key) -> None:
+            st.session_state.selected_keys = held + list(st.session_state[key])
+
+        st.session_state[_ms_key] = [k for k in st.session_state.selected_keys
+                                     if k in _option_keys]
+        st.multiselect(
             "Screens",
             options=_option_keys,
-            default=[k for k in st.session_state.selected_keys if k in _option_keys],
+            key=_ms_key,
+            on_change=_on_pick,
             format_func=_option_label,
             placeholder=_NET_SEARCH[_net],
         )
-        st.session_state.selected_keys = _held + _picked
 
         if source:
             _ad_shape = (f"{source['w']}×{source['h']} "
